@@ -37,14 +37,14 @@ import {
 } from '../utils/rpeMath';
 
 const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
-  comp_squat: 'Competition Squat',
-  squat_var: 'Squat Variation',
-  comp_bench: 'Competition Bench',
-  bench_var: 'Bench Variation',
-  comp_deadlift: 'Competition Deadlift',
-  deadlift_var: 'Deadlift Variation',
+  comp_squat: 'Comp Squat',
+  squat_var: 'Squat Var',
+  comp_bench: 'Comp Bench',
+  bench_var: 'Bench Var',
+  comp_deadlift: 'Comp Deadlift',
+  deadlift_var: 'Deadlift Var',
   accessory: 'Accessory',
-  warmup: 'Warm-up / Prep',
+  warmup: 'Warm-up',
 };
 
 // RPE 4.0 to 10.0 in 0.5 increments
@@ -52,13 +52,16 @@ const RPE_VALUES: number[] = [
   4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10,
 ];
 
-const TARGET_RPE_OPTIONS: string[] = RPE_VALUES.map((v) => `RPE ${v}`);
+const TARGET_RPE_OPTIONS: { value: string; label: string }[] = RPE_VALUES.map((v) => ({
+  value: `RPE ${v}`,
+  label: `@${v}`,
+}));
 const BACKOFF_PCT_OPTIONS: string[] = ['-5%', '-8%', '-10%', '-12%', '-15%'];
 const FIXED_PCT_OPTIONS: string[] = ['65%', '70%', '75%', '80%', '85%', '90%'];
 
 const ALL_STANDARD_INTENSITIES = new Set([
   '',
-  ...TARGET_RPE_OPTIONS,
+  ...TARGET_RPE_OPTIONS.map((o) => o.value),
   ...BACKOFF_PCT_OPTIONS,
   ...FIXED_PCT_OPTIONS,
 ]);
@@ -408,21 +411,26 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     setExpandedMetricsMap((prev) => ({ ...prev, [exId]: !prev[exId] }));
   };
 
-  const findPrevWeekHint = (
+  const findPrevWeekData = (
     weekIdx: number,
     dayIndex: number,
     exerciseName: string,
     occIndex: number
-  ): string | null => {
-    if (weekIdx <= 0) return null;
+  ): { hint: string | null; e1rm: number | null } => {
+    if (weekIdx <= 0) return { hint: null, e1rm: null };
     const prevWeek = program.weeks[weekIdx - 1];
     const prevDay = prevWeek?.days[dayIndex];
-    if (!prevDay) return null;
+    if (!prevDay) return { hint: null, e1rm: null };
     const matches = prevDay.exercises.filter((e) => e.name === exerciseName);
     const prevEx = matches[occIndex];
-    if (!prevEx || prevEx.actual_load === null) return null;
+    if (!prevEx || prevEx.actual_load === null) return { hint: null, e1rm: null };
+
+    const prevMetrics = computeExerciseMetrics(prevEx, null, program.profile);
     const rpeStr = prevEx.rpe !== null ? ` @${prevEx.rpe}` : '';
-    return `W${prevWeek.week_number}: ${prevEx.actual_load}${program.profile.unit} ×${prevEx.rep_scheme}${rpeStr}`;
+    return {
+      hint: `W${prevWeek.week_number}: ${prevEx.actual_load}${program.profile.unit} ×${prevEx.rep_scheme}${rpeStr}`,
+      e1rm: prevMetrics.e1rm,
+    };
   };
 
   const unitUpper = program.profile.unit.toUpperCase();
@@ -659,7 +667,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
           <input
             className="week-notes-input"
-            placeholder="Weekly block focus, bodyweight, or recovery notes..."
+            placeholder="Weekly focus or bodyweight..."
             value={week.general_notes}
             onChange={(e) =>
               updateWeek(safeWeekIdx, (w) => ({ ...w, general_notes: e.target.value }))
@@ -768,15 +776,25 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                         const occ = nameOccurrence[ex.name] || 0;
                         nameOccurrence[ex.name] = occ + 1;
 
+                        const { hint: prevHint, e1rm: prevE1rm } = findPrevWeekData(
+                          safeWeekIdx,
+                          dIdx,
+                          ex.name,
+                          occ
+                        );
                         const refLoad = ex.name === prevLiftName ? prevLiftLoad : null;
-                        const metrics = computeExerciseMetrics(ex, refLoad, program.profile);
+                        const metrics = computeExerciseMetrics(
+                          ex,
+                          refLoad,
+                          program.profile,
+                          prevE1rm
+                        );
 
                         if (ex.actual_load !== null || metrics.suggestedLoad !== null) {
                           prevLiftName = ex.name;
                           prevLiftLoad = ex.actual_load ?? metrics.suggestedLoad;
                         }
 
-                        const prevHint = findPrevWeekHint(safeWeekIdx, dIdx, ex.name, occ);
                         const accentClass = getCategoryAccentClass(ex.category);
                         const isMetricsOpen = Boolean(expandedMetricsMap[ex.id]);
                         const hasCustomIntensity =
@@ -808,28 +826,31 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
                             {/* Row 2: [Type of lift] + Last Week badge */}
                             <div className="ex-row-type">
-                              <select
-                                className={`cat-badge-select ${accentClass}`}
-                                value={ex.category}
-                                onChange={(e) =>
-                                  updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                    category: e.target.value as ExerciseCategory,
-                                  })
-                                }
-                              >
-                                {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                                  <option key={val} value={val}>
-                                    {lbl}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="select-pill-wrap">
+                                <select
+                                  className={`cat-badge-select ${accentClass}`}
+                                  value={ex.category}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      category: e.target.value as ExerciseCategory,
+                                    })
+                                  }
+                                >
+                                  {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                                    <option key={val} value={val}>
+                                      {lbl}
+                                    </option>
+                                  ))}
+                                </select>
+                                <ChevronDown size={13} className="pill-chevron" />
+                              </div>
                               {prevHint && <span className="prev-wk-pill">{prevHint}</span>}
                             </div>
 
                             {/* Row 3: [Cue / description additional field] */}
                             <input
                               className="ex-cue-field"
-                              placeholder="Cue / notes (e.g. hold tension in the hole, 2ct pause)..."
+                              placeholder="Add cue or note..."
                               value={ex.coach_notes}
                               onChange={(e) =>
                                 updateExerciseField(safeWeekIdx, day.id, ex.id, {
@@ -869,50 +890,53 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                 />
                               </label>
 
-                              <label className="spacious-box">
+                              <label className="spacious-box select-box">
                                 <span className="box-lbl">RPE / %</span>
-                                <select
-                                  className="box-select"
-                                  value={ex.intensity}
-                                  onChange={(e) =>
-                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                      intensity: e.target.value,
-                                    })
-                                  }
-                                >
-                                  <option value="">—</option>
-                                  {hasCustomIntensity && (
-                                    <option value={ex.intensity}>{ex.intensity}</option>
-                                  )}
-                                  <optgroup label="Target RPE (4 – 10)">
-                                    {TARGET_RPE_OPTIONS.map((opt) => (
-                                      <option key={opt} value={opt}>
-                                        {opt}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="Back-off Drop %">
-                                    {BACKOFF_PCT_OPTIONS.map((opt) => (
-                                      <option key={opt} value={opt}>
-                                        {opt}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="% of 1RM">
-                                    {FIXED_PCT_OPTIONS.map((opt) => (
-                                      <option key={opt} value={opt}>
-                                        {opt}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                </select>
+                                <div className="custom-select-row">
+                                  <select
+                                    className="box-select"
+                                    value={ex.intensity}
+                                    onChange={(e) =>
+                                      updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                        intensity: e.target.value,
+                                      })
+                                    }
+                                  >
+                                    <option value="">—</option>
+                                    {hasCustomIntensity && (
+                                      <option value={ex.intensity}>{ex.intensity}</option>
+                                    )}
+                                    <optgroup label="Target RPE (4 – 10)">
+                                      {TARGET_RPE_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Back-off Drop %">
+                                      {BACKOFF_PCT_OPTIONS.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          {opt}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="% of 1RM">
+                                      {FIXED_PCT_OPTIONS.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          {opt}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </select>
+                                  <ChevronDown size={14} className="select-chevron" />
+                                </div>
                               </label>
                             </div>
 
                             {/* Row 5: [Target Load] [Actual Load] */}
                             <div className="spacious-grid cols-2">
                               <label className="spacious-box">
-                                <span className="box-lbl">TARGET LOAD ({unitUpper})</span>
+                                <span className="box-lbl">TARGET ({unitUpper})</span>
                                 <input
                                   type="number"
                                   inputMode="decimal"
@@ -935,7 +959,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                               </label>
 
                               <label className="spacious-box logged-blue">
-                                <span className="box-lbl">ACTUAL LOAD ({unitUpper})</span>
+                                <span className="box-lbl">ACTUAL ({unitUpper})</span>
                                 <input
                                   type="number"
                                   inputMode="decimal"
@@ -958,10 +982,10 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                               </label>
                             </div>
 
-                            {/* Row 6: [LS RPE] Dropdown (4 – 10) + Hidable Stats Toggle */}
-                            <div className="spacious-ls-row">
-                              <label className="spacious-box logged-blue ls-rpe-box">
-                                <span className="box-lbl">LS RPE</span>
+                            {/* Row 6: Full-width [LS RPE] Dropdown (4 – 10) */}
+                            <label className="spacious-box logged-blue select-box">
+                              <span className="box-lbl">LAST SET RPE (4 – 10)</span>
+                              <div className="custom-select-row">
                                 <select
                                   className="box-select"
                                   value={ex.rpe !== null ? String(ex.rpe) : ''}
@@ -977,25 +1001,31 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                   <option value="">—</option>
                                   {RPE_VALUES.map((val) => (
                                     <option key={val} value={String(val)}>
-                                      {val}
+                                      RPE {val}
                                     </option>
                                   ))}
                                 </select>
-                              </label>
+                                <ChevronDown size={15} className="select-chevron" />
+                              </div>
+                            </label>
 
-                              <button
-                                type="button"
-                                className={`metrics-drawer-toggle ${isMetricsOpen ? 'open' : ''}`}
-                                onClick={() => toggleMetrics(ex.id)}
-                              >
-                                <span>{isMetricsOpen ? 'Hide Stats' : 'Stats'}</span>
-                                {isMetricsOpen ? (
-                                  <ChevronUp size={15} />
-                                ) : (
-                                  <ChevronDown size={15} />
-                                )}
-                              </button>
-                            </div>
+                            {/* Full-Width Footer Bar for Hidable Stats (below LS RPE!) */}
+                            <button
+                              type="button"
+                              className={`stats-footer-bar ${isMetricsOpen ? 'open' : ''}`}
+                              onClick={() => toggleMetrics(ex.id)}
+                            >
+                              <span>
+                                {isMetricsOpen
+                                  ? 'Hide Lift Stats'
+                                  : 'Show Lift Stats (Vol · e1RM · %1RM)'}
+                              </span>
+                              {isMetricsOpen ? (
+                                <ChevronUp size={15} />
+                              ) : (
+                                <ChevronDown size={15} />
+                              )}
+                            </button>
 
                             {/* Hidable Portion: [VOLUME] [E1RM] / [%1RM estimated] [%1RM] */}
                             {isMetricsOpen && (
@@ -1013,7 +1043,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                   <span className="stat-lbl">E1RM</span>
                                   <strong className="stat-val text-blue">
                                     {metrics.e1rm !== null
-                                      ? `${metrics.e1rm.toFixed(1)} ${program.profile.unit}`
+                                      ? `${metrics.e1rm} ${program.profile.unit}`
                                       : '—'}
                                   </strong>
                                 </div>
@@ -1022,16 +1052,16 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                   <span className="stat-lbl">%1RM ESTIMATED</span>
                                   <strong className="stat-val">
                                     {metrics.pct1rmEstimated !== null
-                                      ? `${(metrics.pct1rmEstimated * 100).toFixed(1)}%`
+                                      ? `${metrics.pct1rmEstimated.toFixed(3)} (${(metrics.pct1rmEstimated * 100).toFixed(1)}%)`
                                       : '—'}
                                   </strong>
                                 </div>
 
                                 <div className="metric-stat-box">
-                                  <span className="stat-lbl">%1RM</span>
+                                  <span className="stat-lbl">%1RM (TARGET)</span>
                                   <strong className="stat-val">
                                     {metrics.pct1rm !== null
-                                      ? `${(metrics.pct1rm * 100).toFixed(1)}%`
+                                      ? `${metrics.pct1rm.toFixed(3)} (${(metrics.pct1rm * 100).toFixed(1)}%)`
                                       : '—'}
                                   </strong>
                                 </div>
@@ -1042,18 +1072,18 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                       })}
                     </div>
 
-                    <div className="day-card-footer">
+                    <div className="day-card-footer-stack">
                       <button
                         type="button"
-                        className="add-ex-btn"
+                        className="add-ex-full-btn"
                         onClick={() => openAddExerciseSheet(day.id)}
                       >
-                        <Plus size={15} /> Add Exercise
+                        <Plus size={16} /> Add Exercise
                       </button>
 
                       <input
                         className="day-reflection-input"
-                        placeholder="Session reflection / cues..."
+                        placeholder="Session reflection..."
                         value={day.reflection}
                         onChange={(e) =>
                           updateWeek(safeWeekIdx, (w) => ({
@@ -1186,19 +1216,22 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
               <div className="sheet-section-divider">Optional Prescription</div>
 
               <div className="sheet-form-stack">
-                <label className="spacious-box">
+                <label className="spacious-box select-box">
                   <span className="box-lbl">TYPE OF LIFT</span>
-                  <select
-                    className="box-select"
-                    value={draftCategory}
-                    onChange={(e) => setDraftCategory(e.target.value as ExerciseCategory)}
-                  >
-                    {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                      <option key={val} value={val}>
-                        {lbl}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="custom-select-row">
+                    <select
+                      className="box-select"
+                      value={draftCategory}
+                      onChange={(e) => setDraftCategory(e.target.value as ExerciseCategory)}
+                    >
+                      {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                        <option key={val} value={val}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={15} className="select-chevron" />
+                  </div>
                 </label>
 
                 <div className="spacious-grid cols-3">
@@ -1223,36 +1256,39 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                     />
                   </label>
 
-                  <label className="spacious-box">
+                  <label className="spacious-box select-box">
                     <span className="box-lbl">RPE / %</span>
-                    <select
-                      className="box-select"
-                      value={draftIntensity}
-                      onChange={(e) => setDraftIntensity(e.target.value)}
-                    >
-                      <option value="">—</option>
-                      <optgroup label="Target RPE (4 – 10)">
-                        {TARGET_RPE_OPTIONS.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Back-off Drop %">
-                        {BACKOFF_PCT_OPTIONS.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="% of 1RM">
-                        {FIXED_PCT_OPTIONS.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
+                    <div className="custom-select-row">
+                      <select
+                        className="box-select"
+                        value={draftIntensity}
+                        onChange={(e) => setDraftIntensity(e.target.value)}
+                      >
+                        <option value="">—</option>
+                        <optgroup label="Target RPE (4 – 10)">
+                          {TARGET_RPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Back-off Drop %">
+                          {BACKOFF_PCT_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="% of 1RM">
+                          {FIXED_PCT_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                      <ChevronDown size={14} className="select-chevron" />
+                    </div>
                   </label>
                 </div>
 
