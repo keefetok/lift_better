@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  FileSpreadsheet,
   RotateCcw,
   Share,
   Smartphone,
@@ -14,6 +15,7 @@ import {
   saveProgramTracker,
 } from '../api';
 import type { ProgramData } from '../types';
+import { importRtsSpreadsheetCsv } from '../utils/rtsCsvImporter';
 
 interface IosSettingsProps {
   onProgramReplaced?: () => void;
@@ -21,6 +23,7 @@ interface IosSettingsProps {
 
 export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) => {
   const importRef = useRef<HTMLInputElement | null>(null);
+  const csvImportRef = useRef<HTMLInputElement | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
   const isStandaloneIos =
@@ -60,8 +63,25 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
   const handleResetDemoBlock = async () => {
     await resetProgramToDefault();
     onProgramReplaced?.();
-    setStatusToast('Loaded 4-Day Mon/Tue/Thu/Sat block!');
+    setStatusToast('Loaded 12-Week Mon/Tue/Thu/Sat block!');
     window.setTimeout(() => setStatusToast(null), 2500);
+  };
+
+  const handleImportGoogleSheetCsv = async (file: File) => {
+    try {
+      const csvText = await file.text();
+      const imported = importRtsSpreadsheetCsv(csvText);
+      await saveProgramTracker(imported);
+      onProgramReplaced?.();
+      setStatusToast(
+        `Imported ${imported.weeks.length} weeks from Google Sheet CSV!`
+      );
+      window.setTimeout(() => setStatusToast(null), 3500);
+    } catch (err) {
+      setStatusToast(
+        err instanceof Error ? err.message : 'Failed to parse Google Sheet CSV.'
+      );
+    }
   };
 
   return (
@@ -129,17 +149,30 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
         )}
       </section>
 
-      {/* On-Device Data Backup & Restore */}
+      {/* On-Device Data Backup & Google Sheet CSV Import */}
       <section className="panel-card">
         <div className="panel-header">
-          <h3>Workout Backup &amp; Restore</h3>
-          <span className="side-tag">iOS Files / iCloud</span>
+          <h3>Google Sheet Import &amp; Backup</h3>
+          <span className="side-tag">CSV / JSON</span>
         </div>
 
         <p className="settings-note">
-          Export your multi-week training log as a JSON backup to iOS Files / iCloud Drive, or
-          restore from a previous block anytime.
+          In Google Sheets, click <strong>File → Download → Comma Separated Values (.csv)</strong>{' '}
+          and tap <strong>Import Sheet CSV</strong> below to pull every week, day, target load,
+          actual load, and RPE straight onto your iPhone.
         </p>
+
+        <input
+          ref={csvImportRef}
+          type="file"
+          accept=".csv,text/csv"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleImportGoogleSheetCsv(f);
+            e.target.value = '';
+          }}
+        />
 
         <input
           ref={importRef}
@@ -154,18 +187,25 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
         />
 
         <div className="backup-actions-row">
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => csvImportRef.current?.click()}
+          >
+            <FileSpreadsheet size={16} /> Import Sheet CSV
+          </button>
           <button type="button" className="secondary-btn" onClick={handleExportJsonBackup}>
-            <Download size={16} /> Export JSON Backup
+            <Download size={16} /> Export JSON
           </button>
           <button
             type="button"
             className="secondary-btn"
             onClick={() => importRef.current?.click()}
           >
-            <Upload size={16} /> Import Backup
+            <Upload size={16} /> Import JSON
           </button>
           <button type="button" className="secondary-btn" onClick={handleResetDemoBlock}>
-            <RotateCcw size={16} /> Reset Demo Block
+            <RotateCcw size={16} /> Reload 12-Wk Seed
           </button>
         </div>
       </section>

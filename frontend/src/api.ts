@@ -7,7 +7,7 @@ import {
 } from './utils/clientPoseEngine';
 import { DEFAULT_PROGRAM } from './utils/defaultProgram';
 
-const PROGRAM_STORAGE_KEY = 'lift_better_ios_program_v1';
+const PROGRAM_STORAGE_KEY = 'lift_better_ios_program_v2';
 const API_BASE_STORAGE_KEY = 'lift_better_api_base_v1';
 
 export function getApiBaseUrl(): string {
