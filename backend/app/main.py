@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .biomechanics import analyze_pose_sequence
@@ -16,6 +17,7 @@ from .demo_sample import generate_demo_squat_session
 from .pose_tracker import ensure_pose_model, extract_video_poses
 from .schemas import AnalysisResult, LiftInputType, LiftType
 from .story_renderer import render_story_video
+from .tracker_store import ProgramData, _seed_default_program, load_program, save_program
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STORAGE_DIR = BASE_DIR / "storage"
@@ -66,6 +68,22 @@ def health_check() -> dict[str, Any]:
 @app.post("/api/demo", response_model=AnalysisResult)
 def create_demo_session() -> AnalysisResult:
     return generate_demo_squat_session(STORAGE_DIR)
+
+
+@app.get("/api/program", response_model=ProgramData)
+def get_program_tracker() -> ProgramData:
+    return load_program(STORAGE_DIR)
+
+
+@app.put("/api/program", response_model=ProgramData)
+def update_program_tracker(program: ProgramData) -> ProgramData:
+    return save_program(STORAGE_DIR, program)
+
+
+@app.post("/api/program/reset", response_model=ProgramData)
+def reset_program_tracker() -> ProgramData:
+    seeded = _seed_default_program()
+    return save_program(STORAGE_DIR, seeded)
 
 
 @app.post("/api/analyze", response_model=AnalysisResult)
@@ -236,3 +254,9 @@ def download_story_mp4(session_id: str) -> FileResponse:
     analysis = _load_analysis(s_dir)
     filename = f"lift_better_{analysis.lift_type}_{analysis.summary.rep_count}reps.mp4"
     return FileResponse(story_path, media_type="video/mp4", filename=filename)
+
+
+# Serve compiled iOS Standalone PWA directly from FastAPI on a single LAN/Tailscale URL
+FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="pwa")

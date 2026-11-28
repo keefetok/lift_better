@@ -1,0 +1,524 @@
+import type {
+  FramePose,
+  JointPoint,
+  LiftSummary,
+  LiftType,
+  RepMetric,
+} from '../types';
+
+export interface RawPoseFrame {
+  frame_index: number;
+  timestamp: number;
+  detected: boolean;
+  joints: Record<string, JointPoint>;
+}
+
+function calculateAngle(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number]
+): number {
+  const bax = a[0] - b[0];
+  const bay = a[1] - b[1];
+  const bcx = c[0] - b[0];
+  const bcy = c[1] - b[1];
+  const normBa = Math.hypot(bax, bay);
+  const normBc = Math.hypot(bcx, bcy);
+  if (normBa < 1e-6 || normBc < 1e-6) return 180;
+  const cos = Math.max(-1, Math.min(1, (bax * bcx + bay * bcy) / (normBa * normBc)));
+  return Math.round(((Math.acos(cos) * 180) / Math.PI) * 10) / 10;
+}
+
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
+
+function percentile(values: number[], p: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = (p / 100) * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+export function determineDominantSide(rawFrames: RawPoseFrame[]): 'left' | 'right' {
+  let leftVis = 0;
+  let rightVis = 0;
+  const keys = ['shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle'];
+  for (const rf of rawFrames) {
+    for (const k of keys) {
+      if (rf.joints[`left_${k}`]) leftVis += rf.joints[`left_${k}`].visibility;
+      if (rf.joints[`right_${k}`]) rightVis += rf.joints[`right_${k}`].visibility;
+    }
+  }
+  return leftVis >= rightVis ? 'left' : 'right';
+}
+
+export function classifyLiftType(
+  rawFrames: RawPoseFrame[],
+  dominantSide: 'left' | 'right'
+): LiftType {
+  const torsoAngles: number[] = [];
+  const wristRelRatios: number[] = [];
+
+  for (const rf of rawFrames) {
+    const sh = rf.joints[`${dominantSide}_shoulder`];
+    const hip = rf.joints[`${dominantSide}_hip`];
+    const wr = rf.joints[`${dominantSide}_wrist`];
+    if (!sh || !hip || !wr) continue;
+    if (Math.min(sh.visibility, hip.visibility, wr.visibility) < 0.35) continue;
+
+    const dx = Math.abs(hip.x - sh.x);
+    const dy = Math.abs(hip.y - sh.y);
+    const torsoLen = Math.hypot(dx, dy);
+    if (torsoLen < 0.04) continue;
+
+    const angleFromVert = (Math.atan2(dx, Math.max(dy, 1e-5)) * 180) / Math.PI;
+    torsoAngles.push(angleFromVert);
+    wristRelRatios.push((wr.y - sh.y) / torsoLen);
+  }
+
+  if (!torsoAngles.length) return 'squat';
+  if (median(torsoAngles) > 58) return 'bench';
+  if (median(wristRelRatios) > 0.55) return 'deadlift';
+  return 'squat';
+}
+
+function computeBarAnchor(
+  joints: Record<string, JointPoint>,
+  liftType: LiftType,
+  dominantSide: 'left' | 'right'
+): [number, number] | null {
+  const sh = joints[`${dominantSide}_shoulder`];
+  const wr = joints[`${dominantSide}_wrist`];
+  const opp = dominantSide === 'left' ? 'right' : 'left';
+  const oppSh = joints[`${opp}_shoulder`];
+  const oppWr = joints[`${opp}_wrist`];
+
+  if (liftType === 'bench' || liftType === 'deadlift') {
+    if (wr && wr.visibility >= 0.3) {
+      if (oppWr && oppWr.visibility >= 0.65) {
+        return [0.75 * wr.x + 0.25 * oppWr.x, 0.75 * wr.y + 0.25 * oppWr.y];
+      }
+      return [wr.x, wr.y];
+    }
+    if (sh && sh.visibility >= 0.3) return [sh.x, sh.y];
+    return null;
+  }
+
+  // Squat: blend dominant wrist + shoulder shelf
+  if (wr && sh && wr.visibility >= 0.35 && sh.visibility >= 0.35) {
+    return [0.65 * wr.x + 0.35 * sh.x, 0.55 * wr.y + 0.45 * sh.y];
+  }
+  if (sh && sh.visibility >= 0.3) {
+    if (oppSh && oppSh.visibility >= 0.5) {
+      return [0.7 * sh.x + 0.3 * oppSh.x, 0.7 * sh.y + 0.3 * oppSh.y];
+    }
+    return [sh.x, sh.y];
+  }
+  if (wr && wr.visibility >= 0.3) return [wr.x, wr.y];
+  return null;
+}
+
+function interpolateMissing(values: (number | null)[]): number[] {
+  const n = values.length;
+  if (!n) return [];
+  const validIndices: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (values[i] !== null && !Number.isNaN(values[i] as number)) {
+      validIndices.push(i);
+    }
+  }
+  if (!validIndices.length) return new Array(n).fill(0);
+
+  const out = new Array<number>(n);
+  let ptr = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (values[i] !== null) {
+      out[i] = values[i] as number;
+      continue;
+    }
+    while (ptr + 1 < validIndices.length && validIndices[ptr + 1] < i) {
+      ptr += 1;
+    }
+    if (i <= validIndices[0]) {
+      out[i] = values[validIndices[0]] as number;
+    } else if (i >= validIndices[validIndices.length - 1]) {
+      out[i] = values[validIndices[validIndices.length - 1]] as number;
+    } else {
+      const i0 = validIndices[ptr];
+      const i1 = validIndices[ptr + 1];
+      const v0 = values[i0] as number;
+      const v1 = values[i1] as number;
+      const t = (i - i0) / Math.max(1, i1 - i0);
+      out[i] = v0 + t * (v1 - v0);
+    }
+  }
+  return out;
+}
+
+function smoothSignal(signal: number[], fps: number): number[] {
+  const n = signal.length;
+  if (n < 5) return [...signal];
+  const radius = Math.max(2, Math.round(fps * 0.12));
+  // Two-pass Gaussian-like triangular kernel for clean zero-phase smoothing
+  const pass = (arr: number[]) => {
+    const res = new Array<number>(n);
+    for (let i = 0; i < n; i += 1) {
+      let wSum = 0;
+      let vSum = 0;
+      for (let k = -radius; k <= radius; k += 1) {
+        const idx = Math.max(0, Math.min(n - 1, i + k));
+        const w = radius + 1 - Math.abs(k);
+        wSum += w;
+        vSum += arr[idx] * w;
+      }
+      res[i] = vSum / wSum;
+    }
+    return res;
+  };
+  return pass(pass(signal));
+}
+
+function findProminentPeaks(
+  signal: number[],
+  minDistance: number,
+  minProminence: number
+): number[] {
+  const n = signal.length;
+  const candidates: number[] = [];
+
+  for (let i = 1; i < n - 1; i += 1) {
+    if (signal[i] >= signal[i - 1] && signal[i] > signal[i + 1]) {
+      // Compute prominence against highest saddle to higher peaks left & right
+      let leftMin = signal[i];
+      for (let l = i - 1; l >= 0; l -= 1) {
+        if (signal[l] > signal[i]) break;
+        leftMin = Math.min(leftMin, signal[l]);
+      }
+      let rightMin = signal[i];
+      for (let r = i + 1; r < n; r += 1) {
+        if (signal[r] > signal[i]) break;
+        rightMin = Math.min(rightMin, signal[r]);
+      }
+      const refBase = Math.max(leftMin, rightMin);
+      const prominence = signal[i] - refBase;
+      if (prominence >= minProminence) {
+        candidates.push(i);
+      }
+    }
+  }
+
+  // Enforce minDistance keeping taller peaks first
+  const byHeight = [...candidates].sort((a, b) => signal[b] - signal[a]);
+  const kept: number[] = [];
+  for (const idx of byHeight) {
+    if (kept.every((k) => Math.abs(k - idx) >= minDistance)) {
+      kept.push(idx);
+    }
+  }
+  return kept.sort((a, b) => a - b);
+}
+
+function argMaxRange(arr: number[], start: number, endInclusive: number): number {
+  let bestIdx = start;
+  for (let i = start + 1; i <= endInclusive; i += 1) {
+    if (arr[i] > arr[bestIdx]) bestIdx = i;
+  }
+  return bestIdx;
+}
+
+function argMinRange(arr: number[], start: number, endInclusive: number): number {
+  let bestIdx = start;
+  for (let i = start + 1; i <= endInclusive; i += 1) {
+    if (arr[i] < arr[bestIdx]) bestIdx = i;
+  }
+  return bestIdx;
+}
+
+export function analyzePoseSequenceClient(
+  rawFrames: RawPoseFrame[],
+  fps: number,
+  requestedLift: 'auto' | LiftType = 'auto'
+): {
+  liftType: LiftType;
+  detectedLift: LiftType;
+  summary: LiftSummary;
+  reps: RepMetric[];
+  frames: FramePose[];
+} {
+  const dominantSide = determineDominantSide(rawFrames);
+  const detectedLift = classifyLiftType(rawFrames, dominantSide);
+  const liftType: LiftType = requestedLift === 'auto' ? detectedLift : requestedLift;
+
+  const rawBarX: (number | null)[] = [];
+  const rawBarY: (number | null)[] = [];
+  const kneeAngles: (number | null)[] = [];
+  const hipAngles: (number | null)[] = [];
+  const hipBelowKneeFlags: (boolean | null)[] = [];
+
+  for (const rf of rawFrames) {
+    const anchor = computeBarAnchor(rf.joints, liftType, dominantSide);
+    rawBarX.push(anchor ? anchor[0] : null);
+    rawBarY.push(anchor ? anchor[1] : null);
+
+    const sh = rf.joints[`${dominantSide}_shoulder`];
+    const hip = rf.joints[`${dominantSide}_hip`];
+    const knee = rf.joints[`${dominantSide}_knee`];
+    const ankle = rf.joints[`${dominantSide}_ankle`];
+
+    let kAng: number | null = null;
+    let hAng: number | null = null;
+    let belowParallel: boolean | null = null;
+
+    if (hip && knee && ankle && Math.min(hip.visibility, knee.visibility, ankle.visibility) >= 0.3) {
+      kAng = calculateAngle([hip.x, hip.y], [knee.x, knee.y], [ankle.x, ankle.y]);
+      belowParallel = hip.y >= knee.y - 0.008;
+    }
+    if (sh && hip && knee && Math.min(sh.visibility, hip.visibility, knee.visibility) >= 0.3) {
+      hAng = calculateAngle([sh.x, sh.y], [hip.x, hip.y], [knee.x, knee.y]);
+    }
+
+    kneeAngles.push(kAng);
+    hipAngles.push(hAng);
+    hipBelowKneeFlags.push(belowParallel);
+  }
+
+  const smoothX = smoothSignal(interpolateMissing(rawBarX), fps);
+  const smoothY = smoothSignal(interpolateMissing(rawBarY), fps);
+
+  const rawHeight = smoothY.map((y) => 1 - y);
+  const hMin = percentile(rawHeight, 2);
+  const hMax = percentile(rawHeight, 98);
+  const span = hMax - hMin;
+  const normHeight =
+    span > 0.025
+      ? rawHeight.map((h) => Math.max(0, Math.min(1, (h - hMin) / span)))
+      : rawHeight.map(() => 0.5);
+
+  const timestamps = rawFrames.map((f) => f.timestamp);
+  const n = normHeight.length;
+  const minRepFrames = Math.max(5, Math.round(fps * 0.75));
+  const totalRom = percentile(rawHeight, 96) - percentile(rawHeight, 4);
+  const reps: RepMetric[] = [];
+
+  if (n >= Math.max(8, Math.round(fps * 0.8)) && totalRom >= 0.035) {
+    if (liftType === 'squat' || liftType === 'bench') {
+      const inverted = normHeight.map((v) => 1 - v);
+      const valleys = findProminentPeaks(inverted, minRepFrames, 0.25);
+
+      valleys.forEach((vIdx, idxNum) => {
+        const leftBound = idxNum > 0 ? valleys[idxNum - 1] : 0;
+        const rightBound = idxNum + 1 < valleys.length ? valleys[idxNum + 1] : n - 1;
+        if (vIdx <= leftBound + 1 || rightBound <= vIdx + 1) return;
+
+        const prePeakIdx = argMaxRange(normHeight, leftBound, vIdx);
+        const postPeakIdx = argMaxRange(normHeight, vIdx, rightBound);
+
+        const bottomVal = normHeight[vIdx];
+        const drop = normHeight[prePeakIdx] - bottomVal;
+        const rise = normHeight[postPeakIdx] - bottomVal;
+        if (drop < 0.24 || rise < 0.24) return;
+
+        const eccThreshold = bottomVal + 0.97 * drop;
+        let eccStartIdx = prePeakIdx;
+        for (let i = vIdx; i >= prePeakIdx; i -= 1) {
+          if (normHeight[i] >= eccThreshold) {
+            eccStartIdx = i;
+            break;
+          }
+        }
+
+        const dwellCeiling = bottomVal + 0.008 * rise;
+        let dwellEndIdx = vIdx;
+        for (let i = vIdx; i <= postPeakIdx; i += 1) {
+          if (normHeight[i] <= dwellCeiling) dwellEndIdx = i;
+          else break;
+        }
+        const concStartIdx =
+          timestamps[dwellEndIdx] - timestamps[vIdx] >= 0.35 ? dwellEndIdx : vIdx;
+
+        const lockoutThreshold = bottomVal + 0.975 * rise;
+        let lockoutIdx = postPeakIdx;
+        for (let i = concStartIdx + 1; i <= postPeakIdx; i += 1) {
+          if (normHeight[i] >= lockoutThreshold) {
+            lockoutIdx = i;
+            break;
+          }
+        }
+
+        const tStart = timestamps[eccStartIdx];
+        const tBottom = timestamps[vIdx];
+        const tConcStart = timestamps[concStartIdx];
+        const tEnd = timestamps[lockoutIdx];
+
+        const concDur = Math.max(0.15, Math.round((tEnd - tConcStart) * 100) / 100);
+        const eccDur = Math.max(0.15, Math.round((tBottom - tStart) * 100) / 100);
+        const totDur = Math.round((tEnd - tStart) * 100) / 100;
+        const repRom = Math.max(
+          0.01,
+          Math.round((rawHeight[lockoutIdx] - rawHeight[vIdx]) * 10000) / 10000
+        );
+
+        const repKnees = kneeAngles
+          .slice(eccStartIdx, lockoutIdx + 1)
+          .filter((k): k is number => k !== null);
+        const minKnee = repKnees.length ? Math.min(...repKnees) : null;
+
+        let depthOk: boolean | null = null;
+        if (liftType === 'squat') {
+          const flags = hipBelowKneeFlags
+            .slice(Math.max(0, vIdx - 3), Math.min(n, vIdx + 4))
+            .filter((f): f is boolean => f !== null);
+          if (flags.length) depthOk = flags.some(Boolean);
+        }
+
+        reps.push({
+          rep_number: reps.length + 1,
+          start_time: Math.round(tStart * 1000) / 1000,
+          bottom_time: Math.round(tBottom * 1000) / 1000,
+          concentric_start_time: Math.round(tConcStart * 1000) / 1000,
+          end_time: Math.round(tEnd * 1000) / 1000,
+          eccentric_duration: eccDur,
+          concentric_duration: concDur,
+          total_duration: totDur,
+          rom_normalized: repRom,
+          min_knee_angle: minKnee,
+          depth_passed: depthOk,
+          is_slowest: false,
+          is_fastest: false,
+        });
+      });
+    } else {
+      // Deadlift
+      const peaks = findProminentPeaks(normHeight, minRepFrames, 0.26);
+      peaks.forEach((pIdx, idxNum) => {
+        const leftBound = idxNum > 0 ? peaks[idxNum - 1] : 0;
+        const rightBound = idxNum + 1 < peaks.length ? peaks[idxNum + 1] : n - 1;
+
+        const floorStartIdx = argMinRange(normHeight, leftBound, pIdx);
+        const floorEndIdx = argMinRange(normHeight, pIdx, rightBound);
+
+        const peakVal = normHeight[pIdx];
+        const startVal = normHeight[floorStartIdx];
+        const rise = peakVal - startVal;
+        if (rise < 0.25) return;
+
+        const breakThresh = startVal + 0.08 * rise;
+        let concStartIdx = floorStartIdx;
+        for (let i = pIdx; i >= floorStartIdx; i -= 1) {
+          if (normHeight[i] <= breakThresh) {
+            concStartIdx = i;
+            break;
+          }
+        }
+
+        const lockoutThresh = startVal + 0.95 * rise;
+        let lockoutIdx = pIdx;
+        for (let i = concStartIdx + 1; i <= pIdx; i += 1) {
+          if (normHeight[i] >= lockoutThresh) {
+            lockoutIdx = i;
+            break;
+          }
+        }
+
+        const drop = peakVal - normHeight[floorEndIdx];
+        let repEndIdx = floorEndIdx;
+        if (drop > 0.15) {
+          const floorRet = normHeight[floorEndIdx] + 0.1 * drop;
+          for (let i = pIdx; i <= floorEndIdx; i += 1) {
+            if (normHeight[i] <= floorRet) {
+              repEndIdx = i;
+              break;
+            }
+          }
+        }
+
+        const tConcStart = timestamps[concStartIdx];
+        const tLockout = timestamps[lockoutIdx];
+        const tRepEnd = timestamps[repEndIdx];
+
+        const concDur = Math.max(0.15, Math.round((tLockout - tConcStart) * 100) / 100);
+        const eccDur = Math.max(0.1, Math.round((tRepEnd - tLockout) * 100) / 100);
+        const totDur = Math.round(Math.max(concDur, tRepEnd - tConcStart) * 100) / 100;
+        const repRom = Math.max(
+          0.01,
+          Math.round((rawHeight[lockoutIdx] - rawHeight[concStartIdx]) * 10000) / 10000
+        );
+
+        reps.push({
+          rep_number: reps.length + 1,
+          start_time: Math.round(tConcStart * 1000) / 1000,
+          bottom_time: Math.round(tConcStart * 1000) / 1000,
+          concentric_start_time: Math.round(tConcStart * 1000) / 1000,
+          end_time: Math.round(tLockout * 1000) / 1000,
+          eccentric_duration: eccDur,
+          concentric_duration: concDur,
+          total_duration: totDur,
+          rom_normalized: repRom,
+          min_knee_angle: null,
+          depth_passed: null,
+          is_slowest: false,
+          is_fastest: false,
+        });
+      });
+    }
+  }
+
+  if (reps.length) {
+    const times = reps.map((r) => r.concentric_duration);
+    const maxT = Math.max(...times);
+    const minT = Math.min(...times);
+    const slowestIdx = times.indexOf(maxT);
+    const fastestIdx = times.indexOf(minT);
+    if (reps.length === 1 || maxT > minT) reps[slowestIdx].is_slowest = true;
+    if (reps.length > 1 && maxT > minT) reps[fastestIdx].is_fastest = true;
+  }
+
+  const frames: FramePose[] = rawFrames.map((rf, i) => ({
+    frame_index: rf.frame_index,
+    timestamp: Math.round(rf.timestamp * 10000) / 10000,
+    detected: rf.detected,
+    bar_x: smoothX.length ? Math.round(smoothX[i] * 100000) / 100000 : null,
+    bar_y: smoothY.length ? Math.round(smoothY[i] * 100000) / 100000 : null,
+    bar_height: normHeight.length ? Math.round(normHeight[i] * 100000) / 100000 : null,
+    raw_bar_height: rawHeight.length ? Math.round(rawHeight[i] * 100000) / 100000 : null,
+    knee_angle: kneeAngles[i],
+    hip_angle: hipAngles[i],
+    hip_below_knee: hipBelowKneeFlags[i],
+    joints: rf.joints,
+  }));
+
+  let summary: LiftSummary;
+  if (reps.length) {
+    const times = reps.map((r) => r.concentric_duration);
+    const avg = Math.round((times.reduce((a, b) => a + b, 0) / times.length) * 100) / 100;
+    const fastest = Math.round(Math.min(...times) * 100) / 100;
+    const slowest = Math.round(Math.max(...times) * 100) / 100;
+    const dropoff = slowest > 0 ? Math.round((1 - fastest / slowest) * 1000) / 10 : 0;
+    summary = {
+      rep_count: reps.length,
+      avg_concentric_time: avg,
+      fastest_concentric_time: fastest,
+      slowest_concentric_time: slowest,
+      velocity_dropoff_pct: dropoff,
+      dominant_side: dominantSide,
+    };
+  } else {
+    summary = {
+      rep_count: 0,
+      avg_concentric_time: 0,
+      fastest_concentric_time: 0,
+      slowest_concentric_time: 0,
+      velocity_dropoff_pct: 0,
+      dominant_side: dominantSide,
+    };
+  }
+
+  return { liftType, detectedLift, summary, reps, frames };
+}

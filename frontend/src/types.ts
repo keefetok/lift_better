@@ -66,3 +66,58 @@ export interface AnalysisResult {
   reps: RepMetric[];
   frames: FramePose[];
 }
+
+/* --- Session & Progress Tracker Types --- */
+
+export type ExerciseCategory =
+  | 'comp_squat'
+  | 'squat_var'
+  | 'comp_bench'
+  | 'bench_var'
+  | 'comp_deadlift'
+  | 'deadlift_var'
+  | 'accessory'
+  | 'warmup';
+
+export interface AthleteProfile {
+  squat_1rm: number;
+  bench_1rm: number;
+  deadlift_1rm: number;
+  competition_date: string | null;
+  unit: 'kg' | 'lb';
+}
+
+export interface ExerciseEntry {
+  id: string;
+  name: string;
+  category: ExerciseCategory;
+  coach_notes: string;
+  sets: number;
+  rep_scheme: string;
+  intensity: string;
+  target_load: number | null;
+  actual_load: number | null;
+  actual_reps: number | null;
+  rpe: number | null;
+}
+
+export interface WorkoutDay {
+  id: string;
+  day_label: string;
+  split_name: string;
+  reflection: string;
+  exercises: ExerciseEntry[];
+}
+
+export interface TrainingWeek {
+  week_number: number;
+  title: string;
+  general_notes: string;
+  days: WorkoutDay[];
+}
+
+export interface ProgramData {
+  program_name: string;
+  profile: AthleteProfile;
+  weeks: TrainingWeek[];
+}

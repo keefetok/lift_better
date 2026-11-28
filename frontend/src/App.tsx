@@ -1,33 +1,47 @@
 import React, { useRef, useState } from 'react';
 import {
   Activity,
-  Download,
+  ClipboardList,
   Dumbbell,
   Eye,
   Loader2,
   Plus,
+  Settings,
+  Share,
   Sparkles,
   Upload,
+  Video,
 } from 'lucide-react';
 import {
-  exportStoryVideo,
+  exportAndShareStoryVideo,
   loadSampleSquatSession,
   updateSessionLiftType,
   uploadAndAnalyzeVideo,
 } from './api';
+import { IosSettings } from './components/IosSettings';
+import { ProgramTracker } from './components/ProgramTracker';
 import { RepBreakdown } from './components/RepBreakdown';
 import { StoryPlayer } from './components/StoryPlayer';
 import type { AnalysisResult, LiftInputType, LiftType } from './types';
 
+type AppTab = 'tracker' | 'analyzer' | 'settings';
+
 export const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [activeTab, setActiveTab] = useState<AppTab>('tracker');
+  const [trackerReloadKey, setTrackerReloadKey] = useState(0);
   const [selectedInputLift, setSelectedInputLift] = useState<LiftInputType>('auto');
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [progressInfo, setProgressInfo] = useState<{ pct: number; stage: string }>({
+    pct: 0,
+    stage: '',
+  });
   const [isExporting, setIsExporting] = useState(false);
+  const [exportPct, setExportPct] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [showSkeleton, setShowSkeleton] = useState(true);
@@ -38,6 +52,7 @@ export const App: React.FC = () => {
   const handleFileSelected = async (file: File) => {
     setErrorMsg(null);
     setIsAnalyzing(true);
+    setProgressInfo({ pct: 2, stage: 'Preparing clip on device...' });
     if (localVideoUrl) {
       URL.revokeObjectURL(localVideoUrl);
     }
@@ -45,7 +60,9 @@ export const App: React.FC = () => {
     setLocalVideoUrl(objUrl);
 
     try {
-      const res = await uploadAndAnalyzeVideo(file, selectedInputLift);
+      const res = await uploadAndAnalyzeVideo(file, selectedInputLift, (pct, stage) => {
+        setProgressInfo({ pct, stage });
+      });
       setAnalysis(res);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Analysis failed');
@@ -59,12 +76,15 @@ export const App: React.FC = () => {
   const handleLoadDemo = async () => {
     setErrorMsg(null);
     setIsAnalyzing(true);
+    setProgressInfo({ pct: 5, stage: 'Generating 5-rep Squat demo...' });
     if (localVideoUrl) {
       URL.revokeObjectURL(localVideoUrl);
       setLocalVideoUrl(null);
     }
     try {
-      const res = await loadSampleSquatSession();
+      const res = await loadSampleSquatSession((pct, stage) => {
+        setProgressInfo({ pct, stage });
+      });
       setAnalysis(res);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not load sample squat');
@@ -88,17 +108,13 @@ export const App: React.FC = () => {
     if (!analysis) return;
     setErrorMsg(null);
     setIsExporting(true);
+    setExportPct(0);
     try {
-      const updated = await exportStoryVideo(analysis.session_id);
-      setAnalysis(updated);
-      if (updated.export_url) {
-        const a = document.createElement('a');
-        a.href = updated.export_url;
-        a.download = `lift_better_${updated.lift_type}_${updated.summary.rep_count}reps.mp4`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
+      await exportAndShareStoryVideo(
+        analysis,
+        localVideoUrl || analysis.video_url,
+        (pct) => setExportPct(pct)
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Story export failed');
     } finally {
@@ -109,18 +125,18 @@ export const App: React.FC = () => {
   const triggerFilePicker = () => fileInputRef.current?.click();
 
   return (
-    <div className="app-shell">
+    <div className="app-shell with-bottom-dock">
       <header className="top-nav">
         <div className="brand">
           <div className="brand-icon">
-            <Dumbbell size={20} />
+            <Dumbbell size={19} />
           </div>
           <div>
             <div className="brand-title-row">
               <h1>Lift Better</h1>
-              <span className="poc-pill">POC</span>
+              <span className="poc-pill">iOS</span>
             </div>
-            <p>Bar-Path &amp; Rep Velocity Analyzer</p>
+            <p>On-Device Workout Log &amp; Bar-Path AI</p>
           </div>
         </div>
 
@@ -128,23 +144,26 @@ export const App: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/*"
+            accept="video/mp4,video/quicktime,video/webm,video/*"
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) handleFileSelected(f);
+              if (f) {
+                setActiveTab('analyzer');
+                handleFileSelected(f);
+              }
               e.target.value = '';
             }}
           />
-          {analysis && (
+          {activeTab === 'analyzer' && analysis && (
             <button
               type="button"
-              className="secondary-btn"
+              className="secondary-btn compact-btn"
               onClick={triggerFilePicker}
               disabled={isAnalyzing}
             >
-              <Upload size={16} />
-              New Set Video
+              <Upload size={15} />
+              New Clip
             </button>
           )}
         </div>
@@ -152,7 +171,11 @@ export const App: React.FC = () => {
 
       {errorMsg && <div className="error-banner">{errorMsg}</div>}
 
-      {!analysis ? (
+      {activeTab === 'tracker' ? (
+        <ProgramTracker reloadKey={trackerReloadKey} />
+      ) : activeTab === 'settings' ? (
+        <IosSettings onProgramReplaced={() => setTrackerReloadKey((k) => k + 1)} />
+      ) : !analysis ? (
         <main
           className="upload-stage"
           onDragOver={(e) => e.preventDefault()}
@@ -165,21 +188,27 @@ export const App: React.FC = () => {
           {isAnalyzing ? (
             <div className="analyzing-card">
               <Loader2 size={38} className="spin" />
-              <h3>Tracking Barbell &amp; Joint Landmarks...</h3>
-              <p>Running MediaPipe Pose CV + eccentric/concentric rep segmentation</p>
+              <h3>{progressInfo.stage || 'Analyzing on iPhone...'}</h3>
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${Math.max(5, progressInfo.pct)}%` }}
+                />
+              </div>
+              <p>Running 100% on-device MediaPipe Pose CV — no PC server needed</p>
             </div>
           ) : (
             <>
               <div className="stage-heading">
-                <h2>Analyze Set</h2>
+                <h2>Analyze Lift</h2>
                 <p>
-                  Upload a Squat, Bench Press, or Deadlift video from a side or 3/4 rack angle to
-                  track bar height, rep speed, and sticking points.
+                  Choose a clip from your iPhone Photo Library (or film a set) to track bar height,
+                  rep speed, and sticking points directly on your phone.
                 </p>
               </div>
 
               <div className="mode-bar-card">
-                <span className="preset-label">Lift Selection</span>
+                <span className="preset-label">Lift Mode</span>
                 <div className="lift-preset-group">
                   {(['auto', 'squat', 'bench', 'deadlift'] as LiftInputType[]).map((lt) => (
                     <button
@@ -189,7 +218,7 @@ export const App: React.FC = () => {
                       onClick={() => setSelectedInputLift(lt)}
                     >
                       {lt === 'auto'
-                        ? 'Auto-Detect'
+                        ? 'Auto'
                         : lt === 'bench'
                           ? 'Bench'
                           : lt.charAt(0).toUpperCase() + lt.slice(1)}
@@ -202,19 +231,15 @@ export const App: React.FC = () => {
               <div className="action-tiles-grid">
                 <button type="button" className="hevy-tile primary-tile" onClick={triggerFilePicker}>
                   <Plus size={28} className="tile-icon" />
-                  <span className="tile-title">Upload Lift Video</span>
-                  <span className="tile-caption">MP4, MOV, or WebM</span>
+                  <span className="tile-title">Choose from Photos</span>
+                  <span className="tile-caption">100% On-Device AI</span>
                 </button>
 
                 <button type="button" className="hevy-tile" onClick={handleLoadDemo}>
                   <Sparkles size={26} className="tile-icon" />
                   <span className="tile-title">5-Rep Squat Demo</span>
-                  <span className="tile-caption">Instant sample session</span>
+                  <span className="tile-caption">Instant sample clip</span>
                 </button>
-              </div>
-
-              <div className="dropzone-hint-bar" onClick={triggerFilePicker}>
-                Or drag and drop a gym video file anywhere here
               </div>
             </>
           )}
@@ -239,12 +264,12 @@ export const App: React.FC = () => {
                   <Activity size={17} /> Set Telemetry &amp; Controls
                 </h3>
                 <span className="side-tag">
-                  Camera: {analysis.summary.dominant_side.toUpperCase()} side
+                  {analysis.summary.dominant_side.toUpperCase()} side
                 </span>
               </div>
 
               <div className="control-row">
-                <span className="control-label">Lift Classification</span>
+                <span className="control-label">Lift</span>
                 <div className="segmented-tabs">
                   {(['squat', 'bench', 'deadlift'] as LiftType[]).map((lt) => (
                     <button
@@ -261,7 +286,7 @@ export const App: React.FC = () => {
 
               <div className="control-row">
                 <span className="control-label">
-                  <Eye size={14} /> CV Overlays
+                  <Eye size={14} /> Overlays
                 </span>
                 <div className="toggle-chips">
                   <button
@@ -269,34 +294,34 @@ export const App: React.FC = () => {
                     className={`chip ${showSkeleton ? 'on' : ''}`}
                     onClick={() => setShowSkeleton((v) => !v)}
                   >
-                    Pose Skeleton
+                    Skeleton
                   </button>
                   <button
                     type="button"
                     className={`chip ${showBarTrail ? 'on' : ''}`}
                     onClick={() => setShowBarTrail((v) => !v)}
                   >
-                    Bar Path Trail
+                    Bar Trail
                   </button>
                   <button
                     type="button"
                     className={`chip ${showAngles ? 'on' : ''}`}
                     onClick={() => setShowAngles((v) => !v)}
                   >
-                    Joint Angles &amp; Depth
+                    Angles &amp; Depth
                   </button>
                 </div>
               </div>
 
               <div className="kpi-grid">
                 <div className="kpi-box">
-                  <span className="kpi-label">Avg Rep Speed</span>
+                  <span className="kpi-label">Avg Speed</span>
                   <strong className="kpi-val">
                     {analysis.summary.avg_concentric_time.toFixed(2)}s
                   </strong>
                 </div>
                 <div className="kpi-box">
-                  <span className="kpi-label">Fastest Rep</span>
+                  <span className="kpi-label">Fastest</span>
                   <strong className="kpi-val text-blue">
                     {analysis.summary.fastest_concentric_time.toFixed(2)}s
                   </strong>
@@ -308,7 +333,7 @@ export const App: React.FC = () => {
                   </strong>
                 </div>
                 <div className="kpi-box">
-                  <span className="kpi-label">Speed Drop-off</span>
+                  <span className="kpi-label">Drop-off</span>
                   <strong className="kpi-val">
                     {analysis.summary.velocity_dropoff_pct.toFixed(0)}%
                   </strong>
@@ -317,10 +342,10 @@ export const App: React.FC = () => {
 
               <div className="export-box">
                 <div>
-                  <h4>Instagram Story Export (9:16 MP4)</h4>
+                  <h4>Share / Save Story Video (9:16)</h4>
                   <p>
-                    Bakes the electric-blue pose skeleton, barbell collar tracker, rep chart, and
-                    live moving playhead into a shareable vertical H.264 video.
+                    Renders the full vertical Story video directly on your iPhone and opens the
+                    native iOS Share Sheet to save to Photos or post to Instagram.
                   </p>
                 </div>
                 <button
@@ -332,12 +357,12 @@ export const App: React.FC = () => {
                   {isExporting ? (
                     <>
                       <Loader2 size={16} className="spin" />
-                      Rendering MP4...
+                      Recording {exportPct}%
                     </>
                   ) : (
                     <>
-                      <Download size={16} />
-                      Export Story MP4
+                      <Share size={16} />
+                      Share Story Video
                     </>
                   )}
                 </button>
@@ -347,7 +372,7 @@ export const App: React.FC = () => {
             <div className="panel-card">
               <div className="panel-header">
                 <h3>Rep-by-Rep Breakdown</h3>
-                <span className="hint-label">Click any rep to jump video</span>
+                <span className="hint-label">Tap rep to seek</span>
               </div>
               <RepBreakdown
                 reps={analysis.reps}
@@ -360,6 +385,36 @@ export const App: React.FC = () => {
           </section>
         </main>
       )}
+
+      {/* Hevy-style 3-Tab Bottom Floating Navigation Pill */}
+      <nav className="hevy-bottom-dock" aria-label="Primary Navigation">
+        <button
+          type="button"
+          className={`dock-item ${activeTab === 'tracker' ? 'active' : ''}`}
+          onClick={() => setActiveTab('tracker')}
+        >
+          <ClipboardList size={20} />
+          <span>Workout</span>
+        </button>
+
+        <button
+          type="button"
+          className={`dock-item ${activeTab === 'analyzer' ? 'active' : ''}`}
+          onClick={() => setActiveTab('analyzer')}
+        >
+          <Video size={20} />
+          <span>Analyze</span>
+        </button>
+
+        <button
+          type="button"
+          className={`dock-item ${activeTab === 'settings' ? 'active' : ''}`}
+          onClick={() => setActiveTab('settings')}
+        >
+          <Settings size={20} />
+          <span>iOS App</span>
+        </button>
+      </nav>
     </div>
   );
 };
