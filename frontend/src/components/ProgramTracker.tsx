@@ -6,10 +6,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Plus,
+  Search,
   Smartphone,
   Trash2,
   Trophy,
+  X,
 } from 'lucide-react';
 import { fetchProgramTracker, saveProgramTracker } from '../api';
 import type {
@@ -43,6 +47,22 @@ const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
   warmup: 'Warm-up / Prep',
 };
 
+// RPE 4.0 to 10.0 in 0.5 increments
+const RPE_VALUES: number[] = [
+  4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10,
+];
+
+const TARGET_RPE_OPTIONS: string[] = RPE_VALUES.map((v) => `RPE ${v}`);
+const BACKOFF_PCT_OPTIONS: string[] = ['-5%', '-8%', '-10%', '-12%', '-15%'];
+const FIXED_PCT_OPTIONS: string[] = ['65%', '70%', '75%', '80%', '85%', '90%'];
+
+const ALL_STANDARD_INTENSITIES = new Set([
+  '',
+  ...TARGET_RPE_OPTIONS,
+  ...BACKOFF_PCT_OPTIONS,
+  ...FIXED_PCT_OPTIONS,
+]);
+
 function makeId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -55,13 +75,16 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [program, setProgram] = useState<ProgramData | null>(null);
   const [activeWeekIdx, setActiveWeekIdx] = useState(0);
   const [slideDir, setSlideDir] = useState<'left' | 'right' | null>(null);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+
   const [saveBadge, setSaveBadge] = useState<'device' | 'synced' | 'saving'>('device');
   const [showSummary, setShowSummary] = useState(false);
   const [expandedMetricsMap, setExpandedMetricsMap] = useState<Record<string, boolean>>({});
+  const [collapsedDaysMap, setCollapsedDaysMap] = useState<Record<string, boolean>>({});
+
+  // Add-Exercise iOS Bottom Sheet state
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
   const [presetFilter, setPresetFilter] = useState<'all' | PresetGroupKey>('all');
-
-  // Quick-add exercise draft state
   const [draftName, setDraftName] = useState('');
   const [draftCategory, setDraftCategory] = useState<ExerciseCategory>('accessory');
   const [draftSets, setDraftSets] = useState(3);
@@ -70,10 +93,17 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [draftTargetLoad, setDraftTargetLoad] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
+  const weekSliderRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
-  const gestureRef = useRef<{ x: number; y: number; active: boolean }>({
-    x: 0,
-    y: 0,
+  const gestureRef = useRef<{
+    startX: number;
+    startY: number;
+    lockedAxis: 'none' | 'x' | 'y';
+    active: boolean;
+  }>({
+    startX: 0,
+    startY: 0,
+    lockedAxis: 'none',
     active: false,
   });
 
@@ -84,6 +114,35 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
       setSaveBadge(syncedWithServer ? 'synced' : 'device');
     });
   }, [reloadKey]);
+
+  // Auto-slide the 4-pill week strip so activeWeekIdx starts the 4-slot window (e.g. W6 -> W6,W7,W8,W9)
+  useEffect(() => {
+    const strip = weekSliderRef.current;
+    if (!strip || !program) return;
+    const total = program.weeks.length;
+    if (total <= 4) {
+      strip.scrollTo({ left: 0, behavior: 'smooth' });
+      return;
+    }
+    const maxStart = Math.max(0, total - 4);
+    const startIdx = Math.min(activeWeekIdx, maxStart);
+    const pillEl = strip.children[startIdx] as HTMLElement | undefined;
+    if (pillEl) {
+      strip.scrollTo({ left: pillEl.offsetLeft, behavior: 'smooth' });
+    }
+  }, [activeWeekIdx, program?.weeks.length]);
+
+  // Lock body scroll when Add Exercise bottom sheet is open
+  useEffect(() => {
+    if (addingExerciseDayId) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [addingExerciseDayId]);
 
   const persistProgram = (next: ProgramData) => {
     setProgram(next);
@@ -101,46 +160,61 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const goToWeek = (idx: number) => {
     if (!program) return;
     const clamped = Math.max(0, Math.min(program.weeks.length - 1, idx));
+    setDragOffsetX(0);
     if (clamped === activeWeekIdx) return;
     setSlideDir(clamped > activeWeekIdx ? 'left' : 'right');
     setActiveWeekIdx(clamped);
   };
 
-  // Touch & Pointer swipe left/right anywhere on the week view:
-  // Swipe Left (dx < -55) -> Week X + 1 | Swipe Right (dx > +55) -> Week X - 1
-  const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+  // Interactive finger-following horizontal swipe on the week stage
+  const onStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (addingExerciseDayId) return;
+    const tag = (e.target as HTMLElement).tagName;
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
     const t = e.touches[0];
     if (!t) return;
-    gestureRef.current = { x: t.clientX, y: t.clientY, active: true };
+    gestureRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      lockedAxis: 'none',
+      active: true,
+    };
   };
 
-  const onTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!gestureRef.current.active) return;
-    gestureRef.current.active = false;
-    const t = e.changedTouches[0];
+  const onStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active || !program) return;
+    const t = e.touches[0];
     if (!t) return;
-    const dx = t.clientX - gestureRef.current.x;
-    const dy = t.clientY - gestureRef.current.y;
-    if (Math.abs(dx) > 58 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-      if (dx < 0) goToWeek(activeWeekIdx + 1);
-      else goToWeek(activeWeekIdx - 1);
+    const dx = t.clientX - g.startX;
+    const dy = t.clientY - g.startY;
+
+    if (g.lockedAxis === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      g.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'x' : 'y';
+    }
+
+    if (g.lockedAxis === 'x') {
+      const atStart = activeWeekIdx === 0 && dx > 0;
+      const atEnd = activeWeekIdx >= program.weeks.length - 1 && dx < 0;
+      const damped = atStart || atEnd ? dx * 0.18 : dx * 0.55;
+      setDragOffsetX(Math.max(-140, Math.min(140, damped)));
     }
   };
 
-  const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const tag = (e.target as HTMLElement).tagName;
-    if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag)) return;
-    gestureRef.current = { x: e.clientX, y: e.clientY, active: true };
-  };
+  const onStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active) return;
+    g.active = false;
+    const t = e.changedTouches[0];
+    setDragOffsetX(0);
+    if (!t || g.lockedAxis !== 'x') return;
 
-  const onMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!gestureRef.current.active) return;
-    gestureRef.current.active = false;
-    const dx = e.clientX - gestureRef.current.x;
-    const dy = e.clientY - gestureRef.current.y;
-    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-      if (dx < 0) goToWeek(activeWeekIdx + 1);
-      else goToWeek(activeWeekIdx - 1);
+    const dx = t.clientX - g.startX;
+    if (dx < -52) {
+      goToWeek(activeWeekIdx + 1); // Slide left -> Week X + 1
+    } else if (dx > 52) {
+      goToWeek(activeWeekIdx - 1); // Slide right -> Week X - 1
     }
   };
 
@@ -151,14 +225,6 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const totalWeeks = program.weeks.length;
   const safeWeekIdx = Math.min(activeWeekIdx, totalWeeks - 1);
   const week = program.weeks[safeWeekIdx];
-
-  // Strict 4-Week Sliding Window:
-  // If on W1 -> W1,W2,W3,W4; if on W2 -> W2,W3,W4,W5; if on W6 -> W6,W7,W8,W9 (max 4 pills!)
-  const windowSize = Math.min(4, totalWeeks);
-  const maxWindowStart = Math.max(0, totalWeeks - windowSize);
-  const windowStart = Math.min(safeWeekIdx, maxWindowStart);
-  const visibleWeekSlice = program.weeks.slice(windowStart, windowStart + windowSize);
-
   const sbdTotal =
     (program.profile.squat_1rm || 0) +
     (program.profile.bench_1rm || 0) +
@@ -166,6 +232,24 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
   const meetCountdown = weeksUntilMeet(program.profile.competition_date);
   const summaryRows = computeWeeklySbdSummary(week, program.profile);
+
+  const allDaysCollapsed =
+    week.days.length > 0 && week.days.every((d) => Boolean(collapsedDaysMap[d.id]));
+
+  const toggleAllDaysInWeek = () => {
+    const nextCollapsed = !allDaysCollapsed;
+    setCollapsedDaysMap((prev) => {
+      const copy = { ...prev };
+      week.days.forEach((d) => {
+        copy[d.id] = nextCollapsed;
+      });
+      return copy;
+    });
+  };
+
+  const toggleDayCollapsed = (dayId: string) => {
+    setCollapsedDaysMap((prev) => ({ ...prev, [dayId]: !prev[dayId] }));
+  };
 
   const updateWeek = (weekIdx: number, updater: (w: TrainingWeek) => TrainingWeek) => {
     const nextWeeks = program.weeks.map((w, i) => (i === weekIdx ? updater(w) : w));
@@ -222,7 +306,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     }));
   };
 
-  const openAddExerciseDrawer = (dayId: string) => {
+  const openAddExerciseSheet = (dayId: string) => {
     setAddingExerciseDayId(dayId);
     setPresetFilter('all');
     setDraftName('');
@@ -237,6 +321,33 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const applyPresetToDraft = (preset: DistinctExercisePreset) => {
     setDraftName(preset.name);
     setDraftCategory(preset.category);
+  };
+
+  const quickAddPresetImmediately = (
+    weekIdx: number,
+    dayId: string,
+    preset: DistinctExercisePreset
+  ) => {
+    const newEntry: ExerciseEntry = {
+      id: makeId('ex'),
+      name: preset.name,
+      category: preset.category,
+      coach_notes: '',
+      sets: 3,
+      rep_scheme: '5',
+      intensity: '',
+      target_load: null,
+      actual_load: null,
+      actual_reps: null,
+      rpe: null,
+    };
+    updateWeek(weekIdx, (w) => ({
+      ...w,
+      days: w.days.map((d) =>
+        d.id === dayId ? { ...d, exercises: [...d.exercises, newEntry] } : d
+      ),
+    }));
+    setAddingExerciseDayId(null);
   };
 
   const handleConfirmAddExercise = (weekIdx: number, dayId: string) => {
@@ -315,15 +426,23 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   };
 
   const unitUpper = program.profile.unit.toUpperCase();
+  const targetSheetDay = addingExerciseDayId
+    ? week.days.find((d) => d.id === addingExerciseDayId) || null
+    : null;
+
+  const filteredPresets = DISTINCT_EXERCISE_PRESETS.filter((p) => {
+    const groupOk = presetFilter === 'all' || p.group === presetFilter;
+    const query = draftName.trim().toLowerCase();
+    // If draftName exactly matches a selected preset, keep full list visible so user can still browse
+    const exactPresetMatch = DISTINCT_EXERCISE_PRESETS.some(
+      (item) => item.name.toLowerCase() === query
+    );
+    const searchOk = !query || exactPresetMatch || p.name.toLowerCase().includes(query);
+    return groupOk && searchOk;
+  });
 
   return (
-    <div
-      className="tracker-root"
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-      onMouseDown={onMouseDown}
-      onMouseUp={onMouseUp}
-    >
+    <div className="tracker-root">
       {/* Top Athlete 1RM & Meet Strip */}
       <section className="athlete-strip-card">
         <div className="maxes-row-grid">
@@ -427,7 +546,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
         </div>
       </section>
 
-      {/* Fixed-Width 4-Week Sliding Window Bar (Never expands screen horizontally!) */}
+      {/* Slidable 4-Week Viewport Bar (Touch-slidable strip capped strictly at 4 visible slots!) */}
       <section className="week-window-bar">
         <button
           type="button"
@@ -440,18 +559,17 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
         </button>
 
         <div
-          className="week-four-slots"
-          style={{ gridTemplateColumns: `repeat(${windowSize}, minmax(0, 1fr))` }}
+          ref={weekSliderRef}
+          className={`week-slider-track ${totalWeeks < 4 ? 'few-weeks' : ''}`}
         >
-          {visibleWeekSlice.map((w, i) => {
-            const realIdx = windowStart + i;
-            const isActive = realIdx === safeWeekIdx;
+          {program.weeks.map((w, idx) => {
+            const isActive = idx === safeWeekIdx;
             return (
               <button
                 key={w.week_number}
                 type="button"
-                className={`week-slot-pill ${isActive ? 'active' : ''}`}
-                onClick={() => goToWeek(realIdx)}
+                className={`week-slot-pill slidable-pill ${isActive ? 'active' : ''}`}
+                onClick={() => goToWeek(idx)}
               >
                 W{w.week_number}
               </button>
@@ -480,14 +598,28 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
         </button>
       </section>
 
-      {/* Single Active Week Container (100% locked inside viewport width) */}
+      {/* Touch-Slidable Single Active Week Stage */}
       <div
         key={week.week_number}
         className={`active-week-stage ${
-          slideDir === 'left' ? 'anim-slide-left' : slideDir === 'right' ? 'anim-slide-right' : ''
+          dragOffsetX === 0
+            ? slideDir === 'left'
+              ? 'anim-slide-left'
+              : slideDir === 'right'
+                ? 'anim-slide-right'
+                : ''
+            : ''
         }`}
+        style={
+          dragOffsetX !== 0
+            ? { transform: `translate3d(${dragOffsetX}px, 0, 0)` }
+            : undefined
+        }
+        onTouchStart={onStageTouchStart}
+        onTouchMove={onStageTouchMove}
+        onTouchEnd={onStageTouchEnd}
       >
-        {/* Week Title Banner & Collapsible SBD Summary */}
+        {/* Week Title Banner, Collapse-All Days Toggle & SBD Summary */}
         <div className="week-banner-card">
           <div className="week-banner-top">
             <input
@@ -495,14 +627,34 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
               value={week.title}
               onChange={(e) => updateWeek(safeWeekIdx, (w) => ({ ...w, title: e.target.value }))}
             />
-            <button
-              type="button"
-              className="summary-toggle-btn"
-              onClick={() => setShowSummary((s) => !s)}
-            >
-              SBD Summary
-              {showSummary ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-            </button>
+            <div className="week-banner-actions">
+              {week.days.length > 0 && (
+                <button
+                  type="button"
+                  className="summary-toggle-btn subtle"
+                  onClick={toggleAllDaysInWeek}
+                >
+                  {allDaysCollapsed ? (
+                    <>
+                      <ChevronsUpDown size={14} /> Expand Days
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp size={14} /> Collapse Days
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="summary-toggle-btn"
+                onClick={() => setShowSummary((s) => !s)}
+              >
+                SBD Summary
+                {showSummary ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+            </div>
           </div>
 
           <input
@@ -547,18 +699,44 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
           )}
         </div>
 
-        {/* Session Days Stack */}
+        {/* Collapsible Session Days Stack */}
         <div className="days-stack">
           {week.days.map((day, dIdx) => {
             let prevLiftName = '';
             let prevLiftLoad: number | null = null;
             const nameOccurrence: Record<string, number> = {};
+            const isDayCollapsed = Boolean(collapsedDaysMap[day.id]);
+            const loggedCount = day.exercises.filter((e) => e.actual_load !== null).length;
 
             return (
-              <div key={day.id} className="day-session-card">
+              <div
+                key={day.id}
+                className={`day-session-card ${isDayCollapsed ? 'is-collapsed' : ''}`}
+              >
                 <div className="day-card-header">
-                  <div className="day-title-group">
+                  <button
+                    type="button"
+                    className="day-collapse-trigger"
+                    onClick={() => toggleDayCollapsed(day.id)}
+                    aria-expanded={!isDayCollapsed}
+                    title={isDayCollapsed ? 'Expand day' : 'Collapse day'}
+                  >
                     <span className="day-pill">{day.day_label}</span>
+                    {isDayCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  </button>
+
+                  {isDayCollapsed ? (
+                    <button
+                      type="button"
+                      className="collapsed-day-summary-btn"
+                      onClick={() => toggleDayCollapsed(day.id)}
+                    >
+                      <span className="collapsed-split-title">{day.split_name}</span>
+                      <span className="collapsed-lifts-count">
+                        {loggedCount}/{day.exercises.length} lifts
+                      </span>
+                    </button>
+                  ) : (
                     <input
                       className="split-name-input"
                       value={day.split_name}
@@ -571,7 +749,8 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                         }))
                       }
                     />
-                  </div>
+                  )}
+
                   <button
                     type="button"
                     className="icon-danger-btn"
@@ -582,390 +761,311 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                   </button>
                 </div>
 
-                {/* Spacious Custom Exercise Cards */}
-                <div className="exercise-cards-list">
-                  {day.exercises.map((ex) => {
-                    const occ = nameOccurrence[ex.name] || 0;
-                    nameOccurrence[ex.name] = occ + 1;
+                {!isDayCollapsed && (
+                  <>
+                    <div className="exercise-cards-list">
+                      {day.exercises.map((ex) => {
+                        const occ = nameOccurrence[ex.name] || 0;
+                        nameOccurrence[ex.name] = occ + 1;
 
-                    const refLoad = ex.name === prevLiftName ? prevLiftLoad : null;
-                    const metrics = computeExerciseMetrics(ex, refLoad, program.profile);
+                        const refLoad = ex.name === prevLiftName ? prevLiftLoad : null;
+                        const metrics = computeExerciseMetrics(ex, refLoad, program.profile);
 
-                    if (ex.actual_load !== null || metrics.suggestedLoad !== null) {
-                      prevLiftName = ex.name;
-                      prevLiftLoad = ex.actual_load ?? metrics.suggestedLoad;
-                    }
+                        if (ex.actual_load !== null || metrics.suggestedLoad !== null) {
+                          prevLiftName = ex.name;
+                          prevLiftLoad = ex.actual_load ?? metrics.suggestedLoad;
+                        }
 
-                    const prevHint = findPrevWeekHint(safeWeekIdx, dIdx, ex.name, occ);
-                    const accentClass = getCategoryAccentClass(ex.category);
-                    const isMetricsOpen = Boolean(expandedMetricsMap[ex.id]);
+                        const prevHint = findPrevWeekHint(safeWeekIdx, dIdx, ex.name, occ);
+                        const accentClass = getCategoryAccentClass(ex.category);
+                        const isMetricsOpen = Boolean(expandedMetricsMap[ex.id]);
+                        const hasCustomIntensity =
+                          ex.intensity && !ALL_STANDARD_INTENSITIES.has(ex.intensity);
 
-                    return (
-                      <div key={ex.id} className={`ex-spacious-card ${accentClass}`}>
-                        {/* Row 1: [Name of lift] */}
-                        <div className="ex-row-title">
-                          <input
-                            className="ex-title-field"
-                            value={ex.name}
-                            placeholder="Exercise name"
-                            onChange={(e) =>
-                              updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                name: e.target.value,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="row-del-btn"
-                            onClick={() => deleteExercise(safeWeekIdx, day.id, ex.id)}
-                            aria-label="Remove exercise"
-                          >
-                            ×
-                          </button>
-                        </div>
-
-                        {/* Row 2: [Type of lift (warm up etc...)] + Last Week badge */}
-                        <div className="ex-row-type">
-                          <select
-                            className={`cat-badge-select ${accentClass}`}
-                            value={ex.category}
-                            onChange={(e) =>
-                              updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                category: e.target.value as ExerciseCategory,
-                              })
-                            }
-                          >
-                            {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                              <option key={val} value={val}>
-                                {lbl}
-                              </option>
-                            ))}
-                          </select>
-                          {prevHint && <span className="prev-wk-pill">{prevHint}</span>}
-                        </div>
-
-                        {/* Row 3: [Cue / description additional field] */}
-                        <input
-                          className="ex-cue-field"
-                          placeholder="Cue / notes (e.g. hold tension in the hole, 2ct pause)..."
-                          value={ex.coach_notes}
-                          onChange={(e) =>
-                            updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                              coach_notes: e.target.value,
-                            })
-                          }
-                        />
-
-                        {/* Row 4: [Sets] [Reps] [RPE %] */}
-                        <div className="spacious-grid cols-3">
-                          <label className="spacious-box">
-                            <span className="box-lbl">SETS</span>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min={1}
-                              value={ex.sets}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  sets: Math.max(0, parseInt(e.target.value, 10) || 0),
-                                })
-                              }
-                            />
-                          </label>
-
-                          <label className="spacious-box">
-                            <span className="box-lbl">REPS</span>
-                            <input
-                              type="text"
-                              placeholder="5-8"
-                              value={ex.rep_scheme}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  rep_scheme: e.target.value,
-                                })
-                              }
-                            />
-                          </label>
-
-                          <label className="spacious-box">
-                            <span className="box-lbl">RPE / %</span>
-                            <input
-                              type="text"
-                              placeholder="RPE 7"
-                              value={ex.intensity}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  intensity: e.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                        </div>
-
-                        {/* Row 5: [Target Load] [Actual Load] */}
-                        <div className="spacious-grid cols-2">
-                          <label className="spacious-box">
-                            <span className="box-lbl">TARGET LOAD ({unitUpper})</span>
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              step="2.5"
-                              placeholder={
-                                metrics.suggestedLoad !== null
-                                  ? String(metrics.suggestedLoad)
-                                  : '—'
-                              }
-                              value={ex.target_load ?? ''}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  target_load:
-                                    e.target.value === '' ? null : parseFloat(e.target.value),
-                                })
-                              }
-                            />
-                          </label>
-
-                          <label className="spacious-box logged-blue">
-                            <span className="box-lbl">ACTUAL LOAD ({unitUpper})</span>
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              step="2.5"
-                              placeholder={
-                                metrics.suggestedLoad !== null
-                                  ? String(metrics.suggestedLoad)
-                                  : '—'
-                              }
-                              value={ex.actual_load ?? ''}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  actual_load:
-                                    e.target.value === '' ? null : parseFloat(e.target.value),
-                                })
-                              }
-                            />
-                          </label>
-                        </div>
-
-                        {/* Row 6: [LS RPE] + Hidable Stats Toggle */}
-                        <div className="spacious-ls-row">
-                          <label className="spacious-box logged-blue ls-rpe-box">
-                            <span className="box-lbl">LS RPE</span>
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              step="0.5"
-                              min={4}
-                              max={10}
-                              placeholder="Last set RPE"
-                              value={ex.rpe ?? ''}
-                              onChange={(e) =>
-                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                  rpe:
-                                    e.target.value === '' ? null : parseFloat(e.target.value),
-                                })
-                              }
-                            />
-                          </label>
-
-                          <button
-                            type="button"
-                            className={`metrics-drawer-toggle ${isMetricsOpen ? 'open' : ''}`}
-                            onClick={() => toggleMetrics(ex.id)}
-                          >
-                            <span>{isMetricsOpen ? 'Hide Stats' : 'Stats'}</span>
-                            {isMetricsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                          </button>
-                        </div>
-
-                        {/* Hidable Portion: [VOLUME] [E1RM] / [%1RM estimated] [%1RM] */}
-                        {isMetricsOpen && (
-                          <div className="hidable-metrics-grid">
-                            <div className="metric-stat-box">
-                              <span className="stat-lbl">VOLUME</span>
-                              <strong className="stat-val">
-                                {metrics.volume !== null
-                                  ? `${metrics.volume.toLocaleString()} ${program.profile.unit}`
-                                  : '—'}
-                              </strong>
-                            </div>
-
-                            <div className="metric-stat-box">
-                              <span className="stat-lbl">E1RM</span>
-                              <strong className="stat-val text-blue">
-                                {metrics.e1rm !== null
-                                  ? `${metrics.e1rm.toFixed(1)} ${program.profile.unit}`
-                                  : '—'}
-                              </strong>
-                            </div>
-
-                            <div className="metric-stat-box">
-                              <span className="stat-lbl">%1RM ESTIMATED</span>
-                              <strong className="stat-val">
-                                {metrics.pct1rmEstimated !== null
-                                  ? `${(metrics.pct1rmEstimated * 100).toFixed(1)}%`
-                                  : '—'}
-                              </strong>
-                            </div>
-
-                            <div className="metric-stat-box">
-                              <span className="stat-lbl">%1RM</span>
-                              <strong className="stat-val">
-                                {metrics.pct1rm !== null
-                                  ? `${(metrics.pct1rm * 100).toFixed(1)}%`
-                                  : '—'}
-                              </strong>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Quick-Add Exercise Sheet or Trigger */}
-                {addingExerciseDayId === day.id ? (
-                  <div className="add-ex-builder">
-                    <div className="preset-filter-tabs">
-                      <button
-                        type="button"
-                        className={`preset-group-tab ${presetFilter === 'all' ? 'active' : ''}`}
-                        onClick={() => setPresetFilter('all')}
-                      >
-                        All ({DISTINCT_EXERCISE_PRESETS.length})
-                      </button>
-                      {PRESET_GROUPS.map((grp) => (
-                        <button
-                          key={grp.key}
-                          type="button"
-                          className={`preset-group-tab ${presetFilter === grp.key ? 'active' : ''}`}
-                          onClick={() => setPresetFilter(grp.key)}
-                        >
-                          <span className={`group-dot ${grp.accent}`} />
-                          {grp.shortLabel}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="distinct-presets-grid">
-                      {DISTINCT_EXERCISE_PRESETS.filter(
-                        (p) => presetFilter === 'all' || p.group === presetFilter
-                      ).map((p) => {
-                        const grpMeta = PRESET_GROUPS.find((g) => g.key === p.group);
-                        const tone = grpMeta?.accent || 'blue';
-                        const isSelected = draftName === p.name;
                         return (
-                          <button
-                            key={p.name}
-                            type="button"
-                            className={`distinct-preset-btn tone-${tone} ${isSelected ? 'selected' : ''}`}
-                            onClick={() => applyPresetToDraft(p)}
-                          >
-                            <span className="dp-name">{p.name}</span>
-                          </button>
+                          <div key={ex.id} className={`ex-spacious-card ${accentClass}`}>
+                            {/* Row 1: [Name of lift] */}
+                            <div className="ex-row-title">
+                              <input
+                                className="ex-title-field"
+                                value={ex.name}
+                                placeholder="Exercise name"
+                                onChange={(e) =>
+                                  updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                    name: e.target.value,
+                                  })
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="row-del-btn"
+                                onClick={() => deleteExercise(safeWeekIdx, day.id, ex.id)}
+                                aria-label="Remove exercise"
+                              >
+                                ×
+                              </button>
+                            </div>
+
+                            {/* Row 2: [Type of lift] + Last Week badge */}
+                            <div className="ex-row-type">
+                              <select
+                                className={`cat-badge-select ${accentClass}`}
+                                value={ex.category}
+                                onChange={(e) =>
+                                  updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                    category: e.target.value as ExerciseCategory,
+                                  })
+                                }
+                              >
+                                {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                                  <option key={val} value={val}>
+                                    {lbl}
+                                  </option>
+                                ))}
+                              </select>
+                              {prevHint && <span className="prev-wk-pill">{prevHint}</span>}
+                            </div>
+
+                            {/* Row 3: [Cue / description additional field] */}
+                            <input
+                              className="ex-cue-field"
+                              placeholder="Cue / notes (e.g. hold tension in the hole, 2ct pause)..."
+                              value={ex.coach_notes}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  coach_notes: e.target.value,
+                                })
+                              }
+                            />
+
+                            {/* Row 4: [Sets] [Reps] [RPE %] (Dropdown 4-10 + % drops!) */}
+                            <div className="spacious-grid cols-3">
+                              <label className="spacious-box">
+                                <span className="box-lbl">SETS</span>
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min={1}
+                                  value={ex.sets}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      sets: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              <label className="spacious-box">
+                                <span className="box-lbl">REPS</span>
+                                <input
+                                  type="text"
+                                  placeholder="5-8"
+                                  value={ex.rep_scheme}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      rep_scheme: e.target.value,
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              <label className="spacious-box">
+                                <span className="box-lbl">RPE / %</span>
+                                <select
+                                  className="box-select"
+                                  value={ex.intensity}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      intensity: e.target.value,
+                                    })
+                                  }
+                                >
+                                  <option value="">—</option>
+                                  {hasCustomIntensity && (
+                                    <option value={ex.intensity}>{ex.intensity}</option>
+                                  )}
+                                  <optgroup label="Target RPE (4 – 10)">
+                                    {TARGET_RPE_OPTIONS.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                  <optgroup label="Back-off Drop %">
+                                    {BACKOFF_PCT_OPTIONS.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                  <optgroup label="% of 1RM">
+                                    {FIXED_PCT_OPTIONS.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                </select>
+                              </label>
+                            </div>
+
+                            {/* Row 5: [Target Load] [Actual Load] */}
+                            <div className="spacious-grid cols-2">
+                              <label className="spacious-box">
+                                <span className="box-lbl">TARGET LOAD ({unitUpper})</span>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="2.5"
+                                  placeholder={
+                                    metrics.suggestedLoad !== null
+                                      ? String(metrics.suggestedLoad)
+                                      : '—'
+                                  }
+                                  value={ex.target_load ?? ''}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      target_load:
+                                        e.target.value === ''
+                                          ? null
+                                          : parseFloat(e.target.value),
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              <label className="spacious-box logged-blue">
+                                <span className="box-lbl">ACTUAL LOAD ({unitUpper})</span>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="2.5"
+                                  placeholder={
+                                    metrics.suggestedLoad !== null
+                                      ? String(metrics.suggestedLoad)
+                                      : '—'
+                                  }
+                                  value={ex.actual_load ?? ''}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      actual_load:
+                                        e.target.value === ''
+                                          ? null
+                                          : parseFloat(e.target.value),
+                                    })
+                                  }
+                                />
+                              </label>
+                            </div>
+
+                            {/* Row 6: [LS RPE] Dropdown (4 – 10) + Hidable Stats Toggle */}
+                            <div className="spacious-ls-row">
+                              <label className="spacious-box logged-blue ls-rpe-box">
+                                <span className="box-lbl">LS RPE</span>
+                                <select
+                                  className="box-select"
+                                  value={ex.rpe !== null ? String(ex.rpe) : ''}
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      rpe:
+                                        e.target.value === ''
+                                          ? null
+                                          : parseFloat(e.target.value),
+                                    })
+                                  }
+                                >
+                                  <option value="">—</option>
+                                  {RPE_VALUES.map((val) => (
+                                    <option key={val} value={String(val)}>
+                                      {val}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              <button
+                                type="button"
+                                className={`metrics-drawer-toggle ${isMetricsOpen ? 'open' : ''}`}
+                                onClick={() => toggleMetrics(ex.id)}
+                              >
+                                <span>{isMetricsOpen ? 'Hide Stats' : 'Stats'}</span>
+                                {isMetricsOpen ? (
+                                  <ChevronUp size={15} />
+                                ) : (
+                                  <ChevronDown size={15} />
+                                )}
+                              </button>
+                            </div>
+
+                            {/* Hidable Portion: [VOLUME] [E1RM] / [%1RM estimated] [%1RM] */}
+                            {isMetricsOpen && (
+                              <div className="hidable-metrics-grid">
+                                <div className="metric-stat-box">
+                                  <span className="stat-lbl">VOLUME</span>
+                                  <strong className="stat-val">
+                                    {metrics.volume !== null
+                                      ? `${metrics.volume.toLocaleString()} ${program.profile.unit}`
+                                      : '—'}
+                                  </strong>
+                                </div>
+
+                                <div className="metric-stat-box">
+                                  <span className="stat-lbl">E1RM</span>
+                                  <strong className="stat-val text-blue">
+                                    {metrics.e1rm !== null
+                                      ? `${metrics.e1rm.toFixed(1)} ${program.profile.unit}`
+                                      : '—'}
+                                  </strong>
+                                </div>
+
+                                <div className="metric-stat-box">
+                                  <span className="stat-lbl">%1RM ESTIMATED</span>
+                                  <strong className="stat-val">
+                                    {metrics.pct1rmEstimated !== null
+                                      ? `${(metrics.pct1rmEstimated * 100).toFixed(1)}%`
+                                      : '—'}
+                                  </strong>
+                                </div>
+
+                                <div className="metric-stat-box">
+                                  <span className="stat-lbl">%1RM</span>
+                                  <strong className="stat-val">
+                                    {metrics.pct1rm !== null
+                                      ? `${(metrics.pct1rm * 100).toFixed(1)}%`
+                                      : '—'}
+                                  </strong>
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
 
-                    <div className="builder-fields-grid">
+                    <div className="day-card-footer">
+                      <button
+                        type="button"
+                        className="add-ex-btn"
+                        onClick={() => openAddExerciseSheet(day.id)}
+                      >
+                        <Plus size={15} /> Add Exercise
+                      </button>
+
                       <input
-                        className="builder-input wide"
-                        placeholder="Exercise name"
-                        value={draftName}
-                        onChange={(e) => setDraftName(e.target.value)}
-                      />
-                      <select
-                        className="builder-input"
-                        value={draftCategory}
+                        className="day-reflection-input"
+                        placeholder="Session reflection / cues..."
+                        value={day.reflection}
                         onChange={(e) =>
-                          setDraftCategory(e.target.value as ExerciseCategory)
+                          updateWeek(safeWeekIdx, (w) => ({
+                            ...w,
+                            days: w.days.map((d) =>
+                              d.id === day.id ? { ...d, reflection: e.target.value } : d
+                            ),
+                          }))
                         }
-                      >
-                        {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                          <option key={val} value={val}>
-                            {lbl}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        className="builder-input"
-                        placeholder="Sets"
-                        value={draftSets}
-                        onChange={(e) => setDraftSets(parseInt(e.target.value, 10) || 1)}
-                      />
-                      <input
-                        className="builder-input"
-                        placeholder="Reps / range (e.g. 5-8)"
-                        value={draftRepScheme}
-                        onChange={(e) => setDraftRepScheme(e.target.value)}
-                      />
-                      <input
-                        className="builder-input"
-                        placeholder="RPE / % (e.g. RPE 7, -10%)"
-                        value={draftIntensity}
-                        onChange={(e) => setDraftIntensity(e.target.value)}
-                      />
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="2.5"
-                        className="builder-input"
-                        placeholder="Target load (optional)"
-                        value={draftTargetLoad}
-                        onChange={(e) => setDraftTargetLoad(e.target.value)}
-                      />
-                      <input
-                        className="builder-input wide"
-                        placeholder="Cue / description (optional)"
-                        value={draftNotes}
-                        onChange={(e) => setDraftNotes(e.target.value)}
                       />
                     </div>
-
-                    <div className="builder-actions">
-                      <button
-                        type="button"
-                        className="secondary-btn compact-btn"
-                        onClick={() => setAddingExerciseDayId(null)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="primary-btn compact-btn"
-                        onClick={() => handleConfirmAddExercise(safeWeekIdx, day.id)}
-                      >
-                        <Check size={15} /> Add Exercise
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="day-card-footer">
-                    <button
-                      type="button"
-                      className="add-ex-btn"
-                      onClick={() => openAddExerciseDrawer(day.id)}
-                    >
-                      <Plus size={15} /> Add Exercise
-                    </button>
-
-                    <input
-                      className="day-reflection-input"
-                      placeholder="Session reflection / cues..."
-                      value={day.reflection}
-                      onChange={(e) =>
-                        updateWeek(safeWeekIdx, (w) => ({
-                          ...w,
-                          days: w.days.map((d) =>
-                            d.id === day.id ? { ...d, reflection: e.target.value } : d
-                          ),
-                        }))
-                      }
-                    />
-                  </div>
+                  </>
                 )}
               </div>
             );
@@ -980,6 +1080,228 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
           </button>
         </div>
       </div>
+
+      {/* Revised iOS Bottom Sheet Modal for Adding Exercises (Zero Overflow, Clean Labels) */}
+      {targetSheetDay && (
+        <div
+          className="ios-sheet-backdrop"
+          onClick={() => setAddingExerciseDayId(null)}
+        >
+          <div
+            className="ios-sheet-panel"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sheet-grab-handle" />
+
+            <div className="sheet-header">
+              <div>
+                <h3>Add Exercise</h3>
+                <p>
+                  {targetSheetDay.day_label} · {targetSheetDay.split_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                onClick={() => setAddingExerciseDayId(null)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="sheet-scroll-body">
+              {/* Search / Custom Exercise Name Box */}
+              <div className="sheet-search-box">
+                <Search size={16} className="search-ic" />
+                <input
+                  type="text"
+                  placeholder="Search presets or type custom exercise..."
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                />
+                {draftName && (
+                  <button
+                    type="button"
+                    className="clear-search-btn"
+                    onClick={() => setDraftName('')}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              {/* Slidable Category Filter Strip */}
+              <div className="preset-filter-tabs">
+                <button
+                  type="button"
+                  className={`preset-group-tab ${presetFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setPresetFilter('all')}
+                >
+                  All ({DISTINCT_EXERCISE_PRESETS.length})
+                </button>
+                {PRESET_GROUPS.map((grp) => (
+                  <button
+                    key={grp.key}
+                    type="button"
+                    className={`preset-group-tab ${presetFilter === grp.key ? 'active' : ''}`}
+                    onClick={() => setPresetFilter(grp.key)}
+                  >
+                    <span className={`group-dot ${grp.accent}`} />
+                    {grp.shortLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Clean Distinct Presets List (Tap to select, or + for 1-tap add) */}
+              <div className="sheet-presets-list">
+                {filteredPresets.map((p) => {
+                  const grpMeta = PRESET_GROUPS.find((g) => g.key === p.group);
+                  const tone = grpMeta?.accent || 'blue';
+                  const isSelected = draftName === p.name;
+                  return (
+                    <div
+                      key={p.name}
+                      className={`sheet-preset-row tone-${tone} ${isSelected ? 'selected' : ''}`}
+                      onClick={() => applyPresetToDraft(p)}
+                    >
+                      <span className="dp-name">{p.name}</span>
+                      <button
+                        type="button"
+                        className="instant-add-pill"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          quickAddPresetImmediately(safeWeekIdx, targetSheetDay.id, p);
+                        }}
+                        title="Instant 1-tap add"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Optional Prescription Details (Properly labelled & zero horizontal overflow) */}
+              <div className="sheet-section-divider">Optional Prescription</div>
+
+              <div className="sheet-form-stack">
+                <label className="spacious-box">
+                  <span className="box-lbl">TYPE OF LIFT</span>
+                  <select
+                    className="box-select"
+                    value={draftCategory}
+                    onChange={(e) => setDraftCategory(e.target.value as ExerciseCategory)}
+                  >
+                    {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                      <option key={val} value={val}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="spacious-grid cols-3">
+                  <label className="spacious-box">
+                    <span className="box-lbl">SETS</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      value={draftSets}
+                      onChange={(e) => setDraftSets(parseInt(e.target.value, 10) || 1)}
+                    />
+                  </label>
+
+                  <label className="spacious-box">
+                    <span className="box-lbl">REPS</span>
+                    <input
+                      type="text"
+                      placeholder="5-8"
+                      value={draftRepScheme}
+                      onChange={(e) => setDraftRepScheme(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="spacious-box">
+                    <span className="box-lbl">RPE / %</span>
+                    <select
+                      className="box-select"
+                      value={draftIntensity}
+                      onChange={(e) => setDraftIntensity(e.target.value)}
+                    >
+                      <option value="">—</option>
+                      <optgroup label="Target RPE (4 – 10)">
+                        {TARGET_RPE_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Back-off Drop %">
+                        {BACKOFF_PCT_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="% of 1RM">
+                        {FIXED_PCT_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="spacious-grid cols-2">
+                  <label className="spacious-box">
+                    <span className="box-lbl">TARGET LOAD ({unitUpper})</span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="2.5"
+                      placeholder="Optional"
+                      value={draftTargetLoad}
+                      onChange={(e) => setDraftTargetLoad(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="spacious-box">
+                    <span className="box-lbl">CUE / NOTE</span>
+                    <input
+                      type="text"
+                      placeholder="Optional"
+                      value={draftNotes}
+                      onChange={(e) => setDraftNotes(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="sheet-footer">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => setAddingExerciseDayId(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary-btn sheet-submit-btn"
+                disabled={!draftName.trim()}
+                onClick={() => handleConfirmAddExercise(safeWeekIdx, targetSheetDay.id)}
+              >
+                <Check size={16} /> Add to {targetSheetDay.day_label}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
