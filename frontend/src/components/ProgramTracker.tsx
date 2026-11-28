@@ -240,8 +240,8 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     setDraftName('');
     setDraftCategory('accessory');
     setDraftSets(3);
-    setDraftRepScheme('8-10');
-    setDraftIntensity('RPE 8');
+    setDraftRepScheme('');
+    setDraftIntensity('');
     setDraftTargetLoad('');
     setDraftNotes('');
   };
@@ -249,12 +249,6 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const applyPresetToDraft = (preset: DistinctExercisePreset) => {
     setDraftName(preset.name);
     setDraftCategory(preset.category);
-    setDraftSets(preset.defaultSets);
-    setDraftRepScheme(preset.defaultReps);
-    setDraftIntensity(preset.defaultIntensity);
-    if (preset.defaultNote) {
-      setDraftNotes(preset.defaultNote);
-    }
   };
 
   const handleConfirmAddExercise = (weekIdx: number, dayId: string) => {
@@ -857,9 +851,6 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                   onClick={() => applyPresetToDraft(p)}
                                 >
                                   <span className="dp-name">{p.name}</span>
-                                  <span className="dp-meta">
-                                    {grpMeta?.shortLabel} · {p.defaultSets}×{p.defaultReps}
-                                  </span>
                                 </button>
                               );
                             })}

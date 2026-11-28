@@ -12,17 +12,13 @@ export interface PresetGroupMeta {
   key: PresetGroupKey;
   label: string;
   shortLabel: string;
-  accent: string; // CSS class suffix: blue | cyan | violet | gold | emerald | rose
+  accent: string; // blue | cyan | violet | gold | emerald | rose
 }
 
 export interface DistinctExercisePreset {
   name: string;
   group: PresetGroupKey;
   category: ExerciseCategory;
-  defaultSets: number;
-  defaultReps: string;
-  defaultIntensity: string;
-  defaultNote?: string;
 }
 
 export const PRESET_GROUPS: PresetGroupMeta[] = [
@@ -35,236 +31,47 @@ export const PRESET_GROUPS: PresetGroupMeta[] = [
 ];
 
 /**
- * 27 deduplicated, distinct exercises extracted from the athlete's Mon/Tue/Thu/Sat block.
+ * 27 deduplicated, distinct exercise presets (exercise name + category only — no sets x reps).
  */
 export const DISTINCT_EXERCISE_PRESETS: DistinctExercisePreset[] = [
-  // 1. Competition SBD (Electric Blue)
-  {
-    name: 'Competition Squat',
-    group: 'sbd',
-    category: 'comp_squat',
-    defaultSets: 3,
-    defaultReps: '3',
-    defaultIntensity: 'RPE 6',
-  },
-  {
-    name: 'Competition Bench',
-    group: 'sbd',
-    category: 'comp_bench',
-    defaultSets: 3,
-    defaultReps: '4',
-    defaultIntensity: 'RPE 6',
-  },
-  {
-    name: 'Competition Deadlift',
-    group: 'sbd',
-    category: 'comp_deadlift',
-    defaultSets: 2,
-    defaultReps: '3',
-    defaultIntensity: 'RPE 6',
-  },
+  // 1. Competition SBD
+  { name: 'Competition Squat', group: 'sbd', category: 'comp_squat' },
+  { name: 'Competition Bench', group: 'sbd', category: 'comp_bench' },
+  { name: 'Competition Deadlift', group: 'sbd', category: 'comp_deadlift' },
 
-  // 2. Squat Variations (Cyan)
-  {
-    name: 'Front Foot Elevated Split Squat',
-    group: 'squat_var',
-    category: 'squat_var',
-    defaultSets: 2,
-    defaultReps: '5',
-    defaultIntensity: 'RPE 7',
-  },
-  {
-    name: 'Hack Squat',
-    group: 'squat_var',
-    category: 'squat_var',
-    defaultSets: 3,
-    defaultReps: '8',
-    defaultIntensity: 'RPE 8',
-  },
+  // 2. Squat Variations
+  { name: 'Front Foot Elevated Split Squat', group: 'squat_var', category: 'squat_var' },
+  { name: 'Hack Squat', group: 'squat_var', category: 'squat_var' },
 
-  // 3. Bench & Press Variations (Violet)
-  {
-    name: 'Soft Touch Bench Press',
-    group: 'bench_var',
-    category: 'bench_var',
-    defaultSets: 3,
-    defaultReps: '5-8',
-    defaultIntensity: 'RPE 6',
-  },
-  {
-    name: 'Tempo 420 Bench Press',
-    group: 'bench_var',
-    category: 'bench_var',
-    defaultSets: 1,
-    defaultReps: '4',
-    defaultIntensity: 'RPE 6',
-  },
-  {
-    name: '2ct Pause Bench',
-    group: 'bench_var',
-    category: 'bench_var',
-    defaultSets: 3,
-    defaultReps: '5',
-    defaultIntensity: 'RPE 7',
-  },
-  {
-    name: 'Pause DB Press',
-    group: 'bench_var',
-    category: 'bench_var',
-    defaultSets: 2,
-    defaultReps: '8',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Dips',
-    group: 'bench_var',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '8-10',
-    defaultIntensity: 'RPE 8',
-  },
+  // 3. Bench & Press Variations
+  { name: 'Soft Touch Bench Press', group: 'bench_var', category: 'bench_var' },
+  { name: 'Tempo 420 Bench Press', group: 'bench_var', category: 'bench_var' },
+  { name: '2ct Pause Bench', group: 'bench_var', category: 'bench_var' },
+  { name: 'Pause DB Press', group: 'bench_var', category: 'bench_var' },
+  { name: 'Dips', group: 'bench_var', category: 'accessory' },
 
-  // 4. Deadlift & Hinge Variations (Gold)
-  {
-    name: 'Touch and Go Deadlift',
-    group: 'deadlift_var',
-    category: 'deadlift_var',
-    defaultSets: 1,
-    defaultReps: '5',
-    defaultIntensity: 'RPE 7',
-  },
-  {
-    name: 'Toe Elev RDL',
-    group: 'deadlift_var',
-    category: 'deadlift_var',
-    defaultSets: 2,
-    defaultReps: '6-8',
-    defaultIntensity: 'RPE 7.5',
-  },
+  // 4. Deadlift & Hinge Variations
+  { name: 'Touch and Go Deadlift', group: 'deadlift_var', category: 'deadlift_var' },
+  { name: 'Toe Elev RDL', group: 'deadlift_var', category: 'deadlift_var' },
 
-  // 5. Back, Delts & Arms (Emerald)
-  {
-    name: 'Smith Machine Row',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '5',
-    defaultIntensity: 'RPE 7',
-  },
-  {
-    name: 'Medium Grip Row',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 3,
-    defaultReps: '8-10',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Neutral Grip Lat Pull Down',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '10-12',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'SA Lat Pull Down',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 3,
-    defaultReps: '8-10',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'SA Rear Delt Pec Flye',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '12-15',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Cable Lateral Raise',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '12-15',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'DB Lateral Raise',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 3,
-    defaultReps: '12-15',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Preacher Curl',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '8',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Bayesian Curls',
-    group: 'upper_acc',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '10-12',
-    defaultIntensity: 'RPE 8',
-  },
+  // 5. Back, Delts & Arms
+  { name: 'Smith Machine Row', group: 'upper_acc', category: 'accessory' },
+  { name: 'Medium Grip Row', group: 'upper_acc', category: 'accessory' },
+  { name: 'Neutral Grip Lat Pull Down', group: 'upper_acc', category: 'accessory' },
+  { name: 'SA Lat Pull Down', group: 'upper_acc', category: 'accessory' },
+  { name: 'SA Rear Delt Pec Flye', group: 'upper_acc', category: 'accessory' },
+  { name: 'Cable Lateral Raise', group: 'upper_acc', category: 'accessory' },
+  { name: 'DB Lateral Raise', group: 'upper_acc', category: 'accessory' },
+  { name: 'Preacher Curl', group: 'upper_acc', category: 'accessory' },
+  { name: 'Bayesian Curls', group: 'upper_acc', category: 'accessory' },
 
-  // 6. Hip, Legs & Core Prep (Rose)
-  {
-    name: 'Hamstring Curl',
-    group: 'lower_core',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '8',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'SL Adductor Hyper',
-    group: 'lower_core',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '10/side',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Lying Cable Hip Flexion',
-    group: 'lower_core',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '10-12',
-    defaultIntensity: 'RPE 8',
-  },
-  {
-    name: 'Side Bend on Bench',
-    group: 'lower_core',
-    category: 'accessory',
-    defaultSets: 2,
-    defaultReps: '10/side',
-    defaultIntensity: '',
-  },
-  {
-    name: 'Copenhagen Plank',
-    group: 'lower_core',
-    category: 'warmup',
-    defaultSets: 2,
-    defaultReps: '15-30s',
-    defaultIntensity: '',
-  },
-  {
-    name: '90/90 Hip Lift',
-    group: 'lower_core',
-    category: 'warmup',
-    defaultSets: 2,
-    defaultReps: '5 breaths',
-    defaultIntensity: '',
-  },
+  // 6. Hip, Legs & Core Prep
+  { name: 'Hamstring Curl', group: 'lower_core', category: 'accessory' },
+  { name: 'SL Adductor Hyper', group: 'lower_core', category: 'accessory' },
+  { name: 'Lying Cable Hip Flexion', group: 'lower_core', category: 'accessory' },
+  { name: 'Side Bend on Bench', group: 'lower_core', category: 'accessory' },
+  { name: 'Copenhagen Plank', group: 'lower_core', category: 'warmup' },
+  { name: '90/90 Hip Lift', group: 'lower_core', category: 'warmup' },
 ];
 
 export function getCategoryAccentClass(category: ExerciseCategory): string {
