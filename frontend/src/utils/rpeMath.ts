@@ -67,7 +67,7 @@ export function parseRepScheme(scheme: string): ParsedReps {
   if (!s) {
     return { isNonLoadDrill: false, minReps: 0, maxReps: 0, defaultReps: 0 };
   }
-  if (/breath|sec|min|hold/.test(s)) {
+  if (/breath|sec|min|hold|\d+\s*s\b/.test(s)) {
     const m = s.match(/(\d+)/);
     const n = m ? parseInt(m[1], 10) : 0;
     return { isNonLoadDrill: true, minReps: n, maxReps: n, defaultReps: n };

@@ -21,6 +21,13 @@ import type {
   WorkoutDay,
 } from '../types';
 import {
+  DISTINCT_EXERCISE_PRESETS,
+  PRESET_GROUPS,
+  getCategoryAccentClass,
+  type DistinctExercisePreset,
+  type PresetGroupKey,
+} from '../utils/exercisePresets';
+import {
   computeExerciseMetrics,
   computeWeeklySbdSummary,
   weeksUntilMeet,
@@ -37,18 +44,6 @@ const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
   warmup: 'Warm-up',
 };
 
-const QUICK_EXERCISES: { name: string; category: ExerciseCategory; rep_scheme: string }[] = [
-  { name: 'Competition Squat', category: 'comp_squat', rep_scheme: '3' },
-  { name: 'Paused Squat', category: 'squat_var', rep_scheme: '4' },
-  { name: 'Competition Bench Press', category: 'comp_bench', rep_scheme: '3' },
-  { name: 'Soft Touch Bench Press', category: 'bench_var', rep_scheme: '5-8' },
-  { name: 'Larsen Press', category: 'bench_var', rep_scheme: '6-8' },
-  { name: 'Competition Deadlift', category: 'comp_deadlift', rep_scheme: '2' },
-  { name: 'Paused Romanian Deadlift', category: 'deadlift_var', rep_scheme: '6-8' },
-  { name: 'Neutral Grip Lat Pulldown', category: 'accessory', rep_scheme: '10-12' },
-  { name: 'Cable Lateral Raise', category: 'accessory', rep_scheme: '12-15' },
-];
-
 function makeId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -63,6 +58,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [saveBadge, setSaveBadge] = useState<'device' | 'synced' | 'saving'>('device');
   const [showSummary, setShowSummary] = useState(false);
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
+  const [presetFilter, setPresetFilter] = useState<'all' | PresetGroupKey>('all');
 
   // Quick-add exercise draft state
   const [draftName, setDraftName] = useState('');
@@ -240,6 +236,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
   const openAddExerciseDrawer = (dayId: string) => {
     setAddingExerciseDayId(dayId);
+    setPresetFilter('all');
     setDraftName('');
     setDraftCategory('accessory');
     setDraftSets(3);
@@ -247,6 +244,17 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     setDraftIntensity('RPE 8');
     setDraftTargetLoad('');
     setDraftNotes('');
+  };
+
+  const applyPresetToDraft = (preset: DistinctExercisePreset) => {
+    setDraftName(preset.name);
+    setDraftCategory(preset.category);
+    setDraftSets(preset.defaultSets);
+    setDraftRepScheme(preset.defaultReps);
+    setDraftIntensity(preset.defaultIntensity);
+    if (preset.defaultNote) {
+      setDraftNotes(preset.defaultNote);
+    }
   };
 
   const handleConfirmAddExercise = (weekIdx: number, dayId: string) => {
@@ -598,8 +606,10 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
                           const prevHint = findPrevWeekHint(wIdx, dIdx, ex.name, occ);
 
+                          const accentClass = getCategoryAccentClass(ex.category);
+
                           return (
-                            <div key={ex.id} className="ex-mobile-card">
+                            <div key={ex.id} className={`ex-mobile-card ${accentClass}`}>
                               <div className="ex-card-top">
                                 <input
                                   className="ex-name-input"
@@ -622,7 +632,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
                               <div className="ex-meta-line">
                                 <select
-                                  className="cat-select"
+                                  className={`cat-select ${accentClass}`}
                                   value={ex.category}
                                   onChange={(e) =>
                                     updateExerciseField(wIdx, day.id, ex.id, {
@@ -811,22 +821,48 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                       {/* Quick-Add Exercise Sheet or Trigger */}
                       {addingExerciseDayId === day.id ? (
                         <div className="add-ex-builder">
-                          <div className="quick-preset-row">
-                            <span className="preset-mini-lbl">Tap Preset:</span>
-                            {QUICK_EXERCISES.map((p) => (
+                          <div className="preset-filter-tabs">
+                            <button
+                              type="button"
+                              className={`preset-group-tab ${presetFilter === 'all' ? 'active' : ''}`}
+                              onClick={() => setPresetFilter('all')}
+                            >
+                              All ({DISTINCT_EXERCISE_PRESETS.length})
+                            </button>
+                            {PRESET_GROUPS.map((grp) => (
                               <button
-                                key={p.name}
+                                key={grp.key}
                                 type="button"
-                                className="preset-chip"
-                                onClick={() => {
-                                  setDraftName(p.name);
-                                  setDraftCategory(p.category);
-                                  setDraftRepScheme(p.rep_scheme);
-                                }}
+                                className={`preset-group-tab ${presetFilter === grp.key ? 'active' : ''}`}
+                                onClick={() => setPresetFilter(grp.key)}
                               >
-                                + {p.name}
+                                <span className={`group-dot ${grp.accent}`} />
+                                {grp.shortLabel}
                               </button>
                             ))}
+                          </div>
+
+                          <div className="distinct-presets-grid">
+                            {DISTINCT_EXERCISE_PRESETS.filter(
+                              (p) => presetFilter === 'all' || p.group === presetFilter
+                            ).map((p) => {
+                              const grpMeta = PRESET_GROUPS.find((g) => g.key === p.group);
+                              const tone = grpMeta?.accent || 'blue';
+                              const isSelected = draftName === p.name;
+                              return (
+                                <button
+                                  key={p.name}
+                                  type="button"
+                                  className={`distinct-preset-btn tone-${tone} ${isSelected ? 'selected' : ''}`}
+                                  onClick={() => applyPresetToDraft(p)}
+                                >
+                                  <span className="dp-name">{p.name}</span>
+                                  <span className="dp-meta">
+                                    {grpMeta?.shortLabel} · {p.defaultSets}×{p.defaultReps}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
 
                           <div className="builder-fields-grid">

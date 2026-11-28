@@ -60,7 +60,7 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
   const handleResetDemoBlock = async () => {
     await resetProgramToDefault();
     onProgramReplaced?.();
-    setStatusToast('Reset to default 3-week RTS block.');
+    setStatusToast('Loaded 4-Day Mon/Tue/Thu/Sat block!');
     window.setTimeout(() => setStatusToast(null), 2500);
   };
 
