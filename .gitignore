@@ -1,0 +1,27 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+backend/.mplcache/
+
+# Auto-downloaded CV model bundles & runtime session uploads/exports
+backend/models/*.task
+backend/storage/
+
+# Node / Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.env
+.env.local
+.vscode/
+.idea/

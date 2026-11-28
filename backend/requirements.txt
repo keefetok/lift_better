@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+opencv-python-headless>=4.10.0
+mediapipe>=0.10.14
+scipy>=1.14.0
+numpy>=2.0.0
+imageio>=2.35.0
+imageio-ffmpeg>=0.5.1
+pillow>=10.4.0
