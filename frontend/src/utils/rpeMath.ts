@@ -8,7 +8,6 @@ import type {
 /**
  * Standard RTS (Reactive Training Systems) RPE-to-%1RM chart indexed by
  * effective reps-to-failure = reps + (10 - RPE).
- * Example from sheet: 3 reps @ RPE 5 -> 3 + 5 = 8+3 = 11RM -> 0.786 (78.6% 1RM) -> 120 / 0.786 = 152.5 kg!
  */
 const EFFECTIVE_RM_PCT: Record<number, number> = {
   1: 1.0,
@@ -43,7 +42,6 @@ export function getRtsPct1RM(reps: number, rpe: number): number | null {
   if (EFFECTIVE_RM_PCT[effectiveReps] !== undefined) {
     return EFFECTIVE_RM_PCT[effectiveReps];
   }
-  // Epley fallback for high-rep hypertrophy ranges (e.g. 12-15 @ RPE 8)
   return 1 / (1 + effectiveReps / 30);
 }
 
@@ -52,16 +50,12 @@ export function roundToPlate(weight: number, step = 2.5): number {
 }
 
 export interface ParsedReps {
-  isNonLoadDrill: boolean; // e.g. "5 breaths", "30s plank"
+  isNonLoadDrill: boolean;
   minReps: number;
   maxReps: number;
   defaultReps: number;
 }
 
-/**
- * Safely parse rep prescriptions like "3", "5-8", "10-12", "10/side", or "5 breaths"
- * without spreadsheet date-serial bugs!
- */
 export function parseRepScheme(scheme: string): ParsedReps {
   const s = (scheme || '').trim().toLowerCase();
   if (!s) {
@@ -98,9 +92,9 @@ export function getLiftBase1RM(
   category: ExerciseCategory,
   profile: AthleteProfile
 ): number | null {
-  if (category === 'comp_squat') return profile.squat_1rm;
-  if (category === 'comp_bench') return profile.bench_1rm;
-  if (category === 'comp_deadlift') return profile.deadlift_1rm;
+  if (category === 'comp_squat' || category === 'squat_var') return profile.squat_1rm;
+  if (category === 'comp_bench' || category === 'bench_var') return profile.bench_1rm;
+  if (category === 'comp_deadlift' || category === 'deadlift_var') return profile.deadlift_1rm;
   return null;
 }
 
@@ -109,7 +103,8 @@ export interface ComputedExerciseMetrics {
   suggestedLoad: number | null;
   volume: number | null;
   e1rm: number | null;
-  pct1rm: number | null;
+  pct1rmEstimated: number | null; // % of today's RPE-estimated 1RM (e.g. 78.6% for 3 @ RPE 5)
+  pct1rm: number | null;          // % of athlete's entered S/B/D 1RM (Actual Load / 1RM)
 }
 
 export function computeExerciseMetrics(
@@ -123,7 +118,6 @@ export function computeExerciseMetrics(
       ? entry.actual_reps
       : parsed.defaultReps;
 
-  // Auto-suggest Target Load if "-10%" backoff or "@RPE X" / "X%" on SBD
   let suggestedLoad: number | null = entry.target_load;
   const intText = (entry.intensity || '').trim();
 
@@ -132,7 +126,11 @@ export function computeExerciseMetrics(
     if (dropMatch && precedingSameLiftLoad !== null) {
       const dropPct = parseFloat(dropMatch[1]) / 100;
       suggestedLoad = roundToPlate(precedingSameLiftLoad * (1 - dropPct), 2.5);
-    } else {
+    } else if (
+      entry.category === 'comp_squat' ||
+      entry.category === 'comp_bench' ||
+      entry.category === 'comp_deadlift'
+    ) {
       const base1RM = getLiftBase1RM(entry.category, profile);
       const pctMatch = intText.match(/^(\d+(?:\.\d+)?)\s*%$/);
       const rpeMatch = intText.match(/(?:rpe\s*|@\s*)?(\d+(?:\.\d+)?)/i);
@@ -154,6 +152,7 @@ export function computeExerciseMetrics(
       suggestedLoad,
       volume: null,
       e1rm: null,
+      pct1rmEstimated: null,
       pct1rm: null,
     };
   }
@@ -162,19 +161,20 @@ export function computeExerciseMetrics(
   const volume = Math.round(sets * effectiveReps * entry.actual_load * 10) / 10;
 
   let e1rm: number | null = null;
-  let pct1rm: number | null = null;
+  let pct1rmEstimated: number | null = null;
 
   if (entry.rpe !== null && effectiveReps > 0) {
     const rtsPct = getRtsPct1RM(effectiveReps, entry.rpe);
     if (rtsPct && rtsPct > 0) {
       e1rm = roundToPlate(entry.actual_load / rtsPct, 0.5);
-      pct1rm = rtsPct;
+      pct1rmEstimated = rtsPct;
     }
-  } else {
-    const base1RM = getLiftBase1RM(entry.category, profile);
-    if (base1RM && base1RM > 0) {
-      pct1rm = entry.actual_load / base1RM;
-    }
+  }
+
+  let pct1rm: number | null = null;
+  const base1RM = getLiftBase1RM(entry.category, profile);
+  if (base1RM && base1RM > 0) {
+    pct1rm = entry.actual_load / base1RM;
   }
 
   return {
@@ -182,6 +182,7 @@ export function computeExerciseMetrics(
     suggestedLoad,
     volume,
     e1rm,
+    pct1rmEstimated,
     pct1rm,
   };
 }

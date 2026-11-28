@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Copy,
   Plus,
   Smartphone,
   Trash2,
@@ -34,14 +33,14 @@ import {
 } from '../utils/rpeMath';
 
 const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
-  comp_squat: 'Comp Squat',
-  squat_var: 'Squat Var',
-  comp_bench: 'Comp Bench',
-  bench_var: 'Bench Var',
-  comp_deadlift: 'Comp Deadlift',
-  deadlift_var: 'Deadlift Var',
+  comp_squat: 'Competition Squat',
+  squat_var: 'Squat Variation',
+  comp_bench: 'Competition Bench',
+  bench_var: 'Bench Variation',
+  comp_deadlift: 'Competition Deadlift',
+  deadlift_var: 'Deadlift Variation',
   accessory: 'Accessory',
-  warmup: 'Warm-up',
+  warmup: 'Warm-up / Prep',
 };
 
 function makeId(prefix: string) {
@@ -55,8 +54,10 @@ interface ProgramTrackerProps {
 export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 }) => {
   const [program, setProgram] = useState<ProgramData | null>(null);
   const [activeWeekIdx, setActiveWeekIdx] = useState(0);
+  const [slideDir, setSlideDir] = useState<'left' | 'right' | null>(null);
   const [saveBadge, setSaveBadge] = useState<'device' | 'synced' | 'saving'>('device');
   const [showSummary, setShowSummary] = useState(false);
+  const [expandedMetricsMap, setExpandedMetricsMap] = useState<Record<string, boolean>>({});
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
   const [presetFilter, setPresetFilter] = useState<'all' | PresetGroupKey>('all');
 
@@ -64,17 +65,13 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [draftName, setDraftName] = useState('');
   const [draftCategory, setDraftCategory] = useState<ExerciseCategory>('accessory');
   const [draftSets, setDraftSets] = useState(3);
-  const [draftRepScheme, setDraftRepScheme] = useState('8-10');
-  const [draftIntensity, setDraftIntensity] = useState('RPE 8');
+  const [draftRepScheme, setDraftRepScheme] = useState('');
+  const [draftIntensity, setDraftIntensity] = useState('');
   const [draftTargetLoad, setDraftTargetLoad] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
-  const carouselRef = useRef<HTMLDivElement | null>(null);
-  const isProgrammaticScroll = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
-
-  // Desktop mouse drag fallback (mobile touch uses native iOS CSS scroll-snap physics!)
-  const swipeStartRef = useRef<{ x: number; y: number; active: boolean }>({
+  const gestureRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
     active: false,
@@ -83,6 +80,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   useEffect(() => {
     fetchProgramTracker().then(({ program: loaded, syncedWithServer }) => {
       setProgram(loaded);
+      setActiveWeekIdx(0);
       setSaveBadge(syncedWithServer ? 'synced' : 'device');
     });
   }, [reloadKey]);
@@ -103,54 +101,63 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const goToWeek = (idx: number) => {
     if (!program) return;
     const clamped = Math.max(0, Math.min(program.weeks.length - 1, idx));
+    if (clamped === activeWeekIdx) return;
+    setSlideDir(clamped > activeWeekIdx ? 'left' : 'right');
     setActiveWeekIdx(clamped);
-    const el = carouselRef.current;
-    if (el) {
-      isProgrammaticScroll.current = true;
-      el.scrollTo({
-        left: clamped * el.clientWidth,
-        behavior: 'smooth',
-      });
-      window.setTimeout(() => {
-        isProgrammaticScroll.current = false;
-      }, 420);
+  };
+
+  // Touch & Pointer swipe left/right anywhere on the week view:
+  // Swipe Left (dx < -55) -> Week X + 1 | Swipe Right (dx > +55) -> Week X - 1
+  const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    gestureRef.current = { x: t.clientX, y: t.clientY, active: true };
+  };
+
+  const onTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!gestureRef.current.active) return;
+    gestureRef.current.active = false;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - gestureRef.current.x;
+    const dy = t.clientY - gestureRef.current.y;
+    if (Math.abs(dx) > 58 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+      if (dx < 0) goToWeek(activeWeekIdx + 1);
+      else goToWeek(activeWeekIdx - 1);
     }
   };
 
-  const handleCarouselScroll = () => {
-    if (isProgrammaticScroll.current) return;
-    const el = carouselRef.current;
-    if (!el || el.clientWidth <= 0 || !program) return;
-    const idx = Math.round(el.scrollLeft / el.clientWidth);
-    if (idx !== activeWeekIdx && idx >= 0 && idx < program.weeks.length) {
-      setActiveWeekIdx(idx);
-    }
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'touch') return; // Native scroll-snap handles iOS touch cleanly
+  const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     const tag = (e.target as HTMLElement).tagName;
     if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag)) return;
-    swipeStartRef.current = { x: e.clientX, y: e.clientY, active: true };
+    gestureRef.current = { x: e.clientX, y: e.clientY, active: true };
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!swipeStartRef.current.active) return;
-    swipeStartRef.current.active = false;
-    const dx = e.clientX - swipeStartRef.current.x;
-    const dy = e.clientY - swipeStartRef.current.y;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0) {
-        goToWeek(activeWeekIdx + 1); // Swipe left -> Week X + 1
-      } else {
-        goToWeek(activeWeekIdx - 1); // Swipe right -> Week X - 1
-      }
+  const onMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!gestureRef.current.active) return;
+    gestureRef.current.active = false;
+    const dx = e.clientX - gestureRef.current.x;
+    const dy = e.clientY - gestureRef.current.y;
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+      if (dx < 0) goToWeek(activeWeekIdx + 1);
+      else goToWeek(activeWeekIdx - 1);
     }
   };
 
-  if (!program) {
+  if (!program || !program.weeks.length) {
     return <div className="tracker-loading">Loading Training Block...</div>;
   }
+
+  const totalWeeks = program.weeks.length;
+  const safeWeekIdx = Math.min(activeWeekIdx, totalWeeks - 1);
+  const week = program.weeks[safeWeekIdx];
+
+  // Strict 4-Week Sliding Window:
+  // If on W1 -> W1,W2,W3,W4; if on W2 -> W2,W3,W4,W5; if on W6 -> W6,W7,W8,W9 (max 4 pills!)
+  const windowSize = Math.min(4, totalWeeks);
+  const maxWindowStart = Math.max(0, totalWeeks - windowSize);
+  const windowStart = Math.min(safeWeekIdx, maxWindowStart);
+  const visibleWeekSlice = program.weeks.slice(windowStart, windowStart + windowSize);
 
   const sbdTotal =
     (program.profile.squat_1rm || 0) +
@@ -158,6 +165,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     (program.profile.deadlift_1rm || 0);
 
   const meetCountdown = weeksUntilMeet(program.profile.competition_date);
+  const summaryRows = computeWeeklySbdSummary(week, program.profile);
 
   const updateWeek = (weekIdx: number, updater: (w: TrainingWeek) => TrainingWeek) => {
     const nextWeeks = program.weeks.map((w, i) => (i === weekIdx ? updater(w) : w));
@@ -167,36 +175,30 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const handleDuplicateNextWeek = () => {
     const srcWeek = program.weeks[program.weeks.length - 1];
     const nextNum = srcWeek ? srcWeek.week_number + 1 : 1;
-    const newWeek: TrainingWeek = srcWeek
-      ? {
-          week_number: nextNum,
-          title: `Week ${nextNum} — Progression`,
-          general_notes: '',
-          days: srcWeek.days.map((d, dIdx) => ({
-            id: makeId(`w${nextNum}-d${dIdx + 1}`),
-            day_label: d.day_label,
-            split_name: d.split_name,
-            reflection: '',
-            exercises: d.exercises.map((ex, eIdx) => ({
-              ...ex,
-              id: makeId(`w${nextNum}-d${dIdx + 1}-e${eIdx + 1}`),
-              target_load: ex.actual_load ?? ex.target_load,
-              actual_load: null,
-              actual_reps: null,
-              rpe: null,
-            })),
-          })),
-        }
-      : {
-          week_number: 1,
-          title: 'Week 1',
-          general_notes: '',
-          days: [],
-        };
+    const newWeek: TrainingWeek = {
+      week_number: nextNum,
+      title: `Week ${nextNum} — Progression`,
+      general_notes: '',
+      days: srcWeek.days.map((d, dIdx) => ({
+        id: makeId(`w${nextNum}-d${dIdx + 1}`),
+        day_label: d.day_label,
+        split_name: d.split_name,
+        reflection: '',
+        exercises: d.exercises.map((ex, eIdx) => ({
+          ...ex,
+          id: makeId(`w${nextNum}-d${dIdx + 1}-e${eIdx + 1}`),
+          target_load: ex.actual_load ?? ex.target_load,
+          actual_load: null,
+          actual_reps: null,
+          rpe: null,
+        })),
+      })),
+    };
 
     const nextProgram = { ...program, weeks: [...program.weeks, newWeek] };
     persistProgram(nextProgram);
-    window.setTimeout(() => goToWeek(nextProgram.weeks.length - 1), 60);
+    setSlideDir('left');
+    setActiveWeekIdx(nextProgram.weeks.length - 1);
   };
 
   const handleAddDay = (weekIdx: number) => {
@@ -207,21 +209,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
         day_label: `Day ${nextDayNum}`,
         split_name: 'New Session',
         reflection: '',
-        exercises: [
-          {
-            id: makeId('ex'),
-            name: 'Competition Squat',
-            category: 'comp_squat',
-            coach_notes: '',
-            sets: 3,
-            rep_scheme: '5',
-            intensity: 'RPE 7',
-            target_load: null,
-            actual_load: null,
-            actual_reps: null,
-            rpe: null,
-          },
-        ],
+        exercises: [],
       };
       return { ...w, days: [...w.days, newDay] };
     });
@@ -305,6 +293,10 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     }));
   };
 
+  const toggleMetrics = (exId: string) => {
+    setExpandedMetricsMap((prev) => ({ ...prev, [exId]: !prev[exId] }));
+  };
+
   const findPrevWeekHint = (
     weekIdx: number,
     dayIndex: number,
@@ -319,16 +311,23 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     const prevEx = matches[occIndex];
     if (!prevEx || prevEx.actual_load === null) return null;
     const rpeStr = prevEx.rpe !== null ? ` @${prevEx.rpe}` : '';
-    const repStr = prevEx.actual_reps !== null ? `×${prevEx.actual_reps}` : `×${prevEx.rep_scheme}`;
-    return `W${prevWeek.week_number}: ${prevEx.actual_load}${program.profile.unit} ${repStr}${rpeStr}`;
+    return `W${prevWeek.week_number}: ${prevEx.actual_load}${program.profile.unit} ×${prevEx.rep_scheme}${rpeStr}`;
   };
 
+  const unitUpper = program.profile.unit.toUpperCase();
+
   return (
-    <div className="tracker-root">
-      {/* Compact iPhone Athlete 1RM & Meet Strip */}
+    <div
+      className="tracker-root"
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      onMouseDown={onMouseDown}
+      onMouseUp={onMouseUp}
+    >
+      {/* Top Athlete 1RM & Meet Strip */}
       <section className="athlete-strip-card">
-        <div className="maxes-group">
-          <div className="max-pill">
+        <div className="maxes-row-grid">
+          <label className="max-pill">
             <span className="max-tag">S</span>
             <input
               type="number"
@@ -342,9 +341,9 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                 })
               }
             />
-          </div>
+          </label>
 
-          <div className="max-pill">
+          <label className="max-pill">
             <span className="max-tag">B</span>
             <input
               type="number"
@@ -358,9 +357,9 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                 })
               }
             />
-          </div>
+          </label>
 
-          <div className="max-pill">
+          <label className="max-pill">
             <span className="max-tag">D</span>
             <input
               type="number"
@@ -374,7 +373,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                 })
               }
             />
-          </div>
+          </label>
 
           <button
             type="button"
@@ -389,18 +388,18 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
               })
             }
           >
-            {program.profile.unit.toUpperCase()}
+            {unitUpper}
           </button>
+        </div>
 
+        <div className="meet-strip-footer">
           <div className="total-pill">
             <Trophy size={13} />
             <span>
-              <strong>{sbdTotal.toFixed(1)}</strong> {program.profile.unit}
+              Total <strong>{sbdTotal.toFixed(1)}</strong> {program.profile.unit}
             </span>
           </div>
-        </div>
 
-        <div className="meet-group">
           <div className="meet-date-box">
             <Calendar size={13} />
             <input
@@ -414,559 +413,572 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
               }
             />
           </div>
+
           {meetCountdown && <span className="countdown-badge">{meetCountdown}</span>}
+
           <span className="save-indicator saved">
             <Smartphone size={12} />{' '}
             {saveBadge === 'saving'
               ? 'Saving...'
               : saveBadge === 'synced'
                 ? 'Synced ✓'
-                : 'On iPhone ✓'}
+                : 'Saved'}
           </span>
         </div>
       </section>
 
-      {/* Week Navigation & Swipe Bar */}
-      <section className="week-nav-bar">
-        <div className="week-Arrow-controls">
-          <button
-            type="button"
-            className="week-arrow-btn"
-            disabled={activeWeekIdx === 0}
-            onClick={() => goToWeek(activeWeekIdx - 1)}
-            aria-label="Previous week"
-          >
-            <ChevronLeft size={18} />
-          </button>
+      {/* Fixed-Width 4-Week Sliding Window Bar (Never expands screen horizontally!) */}
+      <section className="week-window-bar">
+        <button
+          type="button"
+          className="week-step-btn"
+          disabled={safeWeekIdx === 0}
+          onClick={() => goToWeek(safeWeekIdx - 1)}
+          aria-label="Previous week"
+        >
+          <ChevronLeft size={18} />
+        </button>
 
-          <div className="week-pills-scroll">
-            {program.weeks.map((w, idx) => (
+        <div
+          className="week-four-slots"
+          style={{ gridTemplateColumns: `repeat(${windowSize}, minmax(0, 1fr))` }}
+        >
+          {visibleWeekSlice.map((w, i) => {
+            const realIdx = windowStart + i;
+            const isActive = realIdx === safeWeekIdx;
+            return (
               <button
                 key={w.week_number}
                 type="button"
-                className={`week-pill-btn ${idx === activeWeekIdx ? 'active' : ''}`}
-                onClick={() => goToWeek(idx)}
+                className={`week-slot-pill ${isActive ? 'active' : ''}`}
+                onClick={() => goToWeek(realIdx)}
               >
                 W{w.week_number}
               </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className="week-arrow-btn"
-            disabled={activeWeekIdx >= program.weeks.length - 1}
-            onClick={() => goToWeek(activeWeekIdx + 1)}
-            aria-label="Next week"
-          >
-            <ChevronRight size={18} />
-          </button>
+            );
+          })}
         </div>
 
-        <div className="week-nav-right">
-          <button
-            type="button"
-            className="secondary-btn compact-btn"
-            onClick={handleDuplicateNextWeek}
-          >
-            <Copy size={13} /> + Week {program.weeks.length + 1}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="week-step-btn"
+          disabled={safeWeekIdx >= totalWeeks - 1}
+          onClick={() => goToWeek(safeWeekIdx + 1)}
+          aria-label="Next week"
+        >
+          <ChevronRight size={18} />
+        </button>
+
+        <button
+          type="button"
+          className="week-add-circle-btn"
+          onClick={handleDuplicateNextWeek}
+          title={`Clone split into Week ${totalWeeks + 1}`}
+          aria-label="Add next week"
+        >
+          <Plus size={18} />
+        </button>
       </section>
 
-      {/* Native iOS Horizontal Scroll-Snap Swipe Viewport */}
+      {/* Single Active Week Container (100% locked inside viewport width) */}
       <div
-        ref={carouselRef}
-        className="week-carousel-viewport"
-        onScroll={handleCarouselScroll}
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
+        key={week.week_number}
+        className={`active-week-stage ${
+          slideDir === 'left' ? 'anim-slide-left' : slideDir === 'right' ? 'anim-slide-right' : ''
+        }`}
       >
-        {program.weeks.map((week, wIdx) => {
-          const summaryRows = computeWeeklySbdSummary(week, program.profile);
+        {/* Week Title Banner & Collapsible SBD Summary */}
+        <div className="week-banner-card">
+          <div className="week-banner-top">
+            <input
+              className="week-title-input"
+              value={week.title}
+              onChange={(e) => updateWeek(safeWeekIdx, (w) => ({ ...w, title: e.target.value }))}
+            />
+            <button
+              type="button"
+              className="summary-toggle-btn"
+              onClick={() => setShowSummary((s) => !s)}
+            >
+              SBD Summary
+              {showSummary ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+          </div>
 
-          return (
-            <div key={week.week_number} className="week-slide">
-              {/* Week Header & Collapsible SBD Summary */}
-              <div className="week-banner-card">
-                <div className="week-banner-top">
-                  <input
-                    className="week-title-input"
-                    value={week.title}
-                    onChange={(e) => updateWeek(wIdx, (w) => ({ ...w, title: e.target.value }))}
-                  />
+          <input
+            className="week-notes-input"
+            placeholder="Weekly block focus, bodyweight, or recovery notes..."
+            value={week.general_notes}
+            onChange={(e) =>
+              updateWeek(safeWeekIdx, (w) => ({ ...w, general_notes: e.target.value }))
+            }
+          />
+
+          {showSummary && (
+            <div className="sbd-summary-cards-grid">
+              {summaryRows.map((row) => (
+                <div key={row.label} className="sbd-bucket-card">
+                  <div className="bucket-top">
+                    <span className="bucket-name">{row.label}</span>
+                    <span className="bucket-e1rm">
+                      {row.topE1rm !== null ? `e1RM ${row.topE1rm.toFixed(1)}` : '—'}
+                    </span>
+                  </div>
+                  <div className="bucket-stats">
+                    <span>{row.totalSets} sets</span>
+                    <span>·</span>
+                    <span>{row.totalReps} reps</span>
+                    <span>·</span>
+                    <span>
+                      {row.totalVolume > 0
+                        ? `${row.totalVolume.toLocaleString()} ${program.profile.unit}`
+                        : '0 vol'}
+                    </span>
+                    {row.avgRpe !== null && (
+                      <>
+                        <span>·</span>
+                        <span>@{row.avgRpe.toFixed(1)}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Session Days Stack */}
+        <div className="days-stack">
+          {week.days.map((day, dIdx) => {
+            let prevLiftName = '';
+            let prevLiftLoad: number | null = null;
+            const nameOccurrence: Record<string, number> = {};
+
+            return (
+              <div key={day.id} className="day-session-card">
+                <div className="day-card-header">
+                  <div className="day-title-group">
+                    <span className="day-pill">{day.day_label}</span>
+                    <input
+                      className="split-name-input"
+                      value={day.split_name}
+                      onChange={(e) =>
+                        updateWeek(safeWeekIdx, (w) => ({
+                          ...w,
+                          days: w.days.map((d) =>
+                            d.id === day.id ? { ...d, split_name: e.target.value } : d
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
                   <button
                     type="button"
-                    className="summary-toggle-btn"
-                    onClick={() => setShowSummary((s) => !s)}
+                    className="icon-danger-btn"
+                    onClick={() => handleDeleteDay(safeWeekIdx, day.id)}
+                    title="Delete training day"
                   >
-                    SBD Summary
-                    {showSummary ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    <Trash2 size={16} />
                   </button>
                 </div>
 
-                <input
-                  className="week-notes-input"
-                  placeholder="Weekly block focus, bodyweight, or cues..."
-                  value={week.general_notes}
-                  onChange={(e) =>
-                    updateWeek(wIdx, (w) => ({ ...w, general_notes: e.target.value }))
-                  }
-                />
+                {/* Spacious Custom Exercise Cards */}
+                <div className="exercise-cards-list">
+                  {day.exercises.map((ex) => {
+                    const occ = nameOccurrence[ex.name] || 0;
+                    nameOccurrence[ex.name] = occ + 1;
 
-                {showSummary && (
-                  <div className="sbd-summary-cards-grid">
-                    {summaryRows.map((row) => (
-                      <div key={row.label} className="sbd-bucket-card">
-                        <div className="bucket-top">
-                          <span className="bucket-name">{row.label}</span>
-                          <span className="bucket-e1rm">
-                            {row.topE1rm !== null
-                              ? `e1RM ${row.topE1rm.toFixed(1)}`
-                              : '—'}
-                          </span>
-                        </div>
-                        <div className="bucket-stats">
-                          <span>{row.totalSets} sets</span>
-                          <span>·</span>
-                          <span>{row.totalReps} reps</span>
-                          <span>·</span>
-                          <span>
-                            {row.totalVolume > 0
-                              ? `${row.totalVolume.toLocaleString()} ${program.profile.unit}`
-                              : '0 vol'}
-                          </span>
-                          {row.avgRpe !== null && (
-                            <>
-                              <span>·</span>
-                              <span>@{row.avgRpe.toFixed(1)}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                    const refLoad = ex.name === prevLiftName ? prevLiftLoad : null;
+                    const metrics = computeExerciseMetrics(ex, refLoad, program.profile);
 
-              {/* Session Days for this Week */}
-              <div className="days-stack">
-                {week.days.map((day, dIdx) => {
-                  let prevLiftName = '';
-                  let prevLiftLoad: number | null = null;
-                  const nameOccurrence: Record<string, number> = {};
+                    if (ex.actual_load !== null || metrics.suggestedLoad !== null) {
+                      prevLiftName = ex.name;
+                      prevLiftLoad = ex.actual_load ?? metrics.suggestedLoad;
+                    }
 
-                  return (
-                    <div key={day.id} className="day-session-card">
-                      <div className="day-card-header">
-                        <div className="day-title-group">
-                          <span className="day-pill">{day.day_label}</span>
+                    const prevHint = findPrevWeekHint(safeWeekIdx, dIdx, ex.name, occ);
+                    const accentClass = getCategoryAccentClass(ex.category);
+                    const isMetricsOpen = Boolean(expandedMetricsMap[ex.id]);
+
+                    return (
+                      <div key={ex.id} className={`ex-spacious-card ${accentClass}`}>
+                        {/* Row 1: [Name of lift] */}
+                        <div className="ex-row-title">
                           <input
-                            className="split-name-input"
-                            value={day.split_name}
+                            className="ex-title-field"
+                            value={ex.name}
+                            placeholder="Exercise name"
                             onChange={(e) =>
-                              updateWeek(wIdx, (w) => ({
-                                ...w,
-                                days: w.days.map((d) =>
-                                  d.id === day.id ? { ...d, split_name: e.target.value } : d
-                                ),
-                              }))
+                              updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                name: e.target.value,
+                              })
                             }
                           />
+                          <button
+                            type="button"
+                            className="row-del-btn"
+                            onClick={() => deleteExercise(safeWeekIdx, day.id, ex.id)}
+                            aria-label="Remove exercise"
+                          >
+                            ×
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          className="icon-danger-btn"
-                          onClick={() => handleDeleteDay(wIdx, day.id)}
-                          title="Delete training day"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
 
-                      {/* Zero-Horizontal-Scroll Mobile Exercise Cards (keeps Week Swipe clean!) */}
-                      <div className="exercise-cards-list">
-                        {day.exercises.map((ex) => {
-                          const occ = nameOccurrence[ex.name] || 0;
-                          nameOccurrence[ex.name] = occ + 1;
-
-                          const refLoad = ex.name === prevLiftName ? prevLiftLoad : null;
-                          const metrics = computeExerciseMetrics(ex, refLoad, program.profile);
-
-                          if (ex.actual_load !== null || metrics.suggestedLoad !== null) {
-                            prevLiftName = ex.name;
-                            prevLiftLoad = ex.actual_load ?? metrics.suggestedLoad;
-                          }
-
-                          const prevHint = findPrevWeekHint(wIdx, dIdx, ex.name, occ);
-
-                          const accentClass = getCategoryAccentClass(ex.category);
-
-                          return (
-                            <div key={ex.id} className={`ex-mobile-card ${accentClass}`}>
-                              <div className="ex-card-top">
-                                <input
-                                  className="ex-name-input"
-                                  value={ex.name}
-                                  onChange={(e) =>
-                                    updateExerciseField(wIdx, day.id, ex.id, {
-                                      name: e.target.value,
-                                    })
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  className="row-del-btn"
-                                  onClick={() => deleteExercise(wIdx, day.id, ex.id)}
-                                  aria-label="Remove exercise"
-                                >
-                                  ×
-                                </button>
-                              </div>
-
-                              <div className="ex-meta-line">
-                                <select
-                                  className={`cat-select ${accentClass}`}
-                                  value={ex.category}
-                                  onChange={(e) =>
-                                    updateExerciseField(wIdx, day.id, ex.id, {
-                                      category: e.target.value as ExerciseCategory,
-                                    })
-                                  }
-                                >
-                                  {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                                    <option key={val} value={val}>
-                                      {lbl}
-                                    </option>
-                                  ))}
-                                </select>
-                                <input
-                                  className="ex-note-inline"
-                                  placeholder="Add cue / note..."
-                                  value={ex.coach_notes}
-                                  onChange={(e) =>
-                                    updateExerciseField(wIdx, day.id, ex.id, {
-                                      coach_notes: e.target.value,
-                                    })
-                                  }
-                                />
-                                {prevHint && <span className="prev-wk-pill">{prevHint}</span>}
-                              </div>
-
-                              {/* Prescription Row: Sets · Rep Range · Intensity · Target */}
-                              <div className="ex-grid-row four-col">
-                                <label className="field-cell">
-                                  <span>SETS</span>
-                                  <input
-                                    type="number"
-                                    inputMode="numeric"
-                                    min={1}
-                                    value={ex.sets}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        sets: Math.max(0, parseInt(e.target.value, 10) || 0),
-                                      })
-                                    }
-                                  />
-                                </label>
-
-                                <label className="field-cell">
-                                  <span>REPS / RANGE</span>
-                                  <input
-                                    type="text"
-                                    placeholder="5-8"
-                                    value={ex.rep_scheme}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        rep_scheme: e.target.value,
-                                      })
-                                    }
-                                  />
-                                </label>
-
-                                <label className="field-cell">
-                                  <span>TARGET RPE/%</span>
-                                  <input
-                                    type="text"
-                                    placeholder="RPE 7"
-                                    value={ex.intensity}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        intensity: e.target.value,
-                                      })
-                                    }
-                                  />
-                                </label>
-
-                                <label className="field-cell">
-                                  <span>TARGET {program.profile.unit.toUpperCase()}</span>
-                                  <input
-                                    type="number"
-                                    inputMode="decimal"
-                                    step="2.5"
-                                    placeholder={
-                                      metrics.suggestedLoad !== null
-                                        ? String(metrics.suggestedLoad)
-                                        : '—'
-                                    }
-                                    value={ex.target_load ?? ''}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        target_load:
-                                          e.target.value === ''
-                                            ? null
-                                            : parseFloat(e.target.value),
-                                      })
-                                    }
-                                  />
-                                </label>
-                              </div>
-
-                              {/* Athlete Logged Row (Hevy Electric Blue inputs + Live RTS stats) */}
-                              <div className="ex-grid-row three-col logged-strip">
-                                <label className="field-cell blue">
-                                  <span>ACTUAL {program.profile.unit.toUpperCase()}</span>
-                                  <input
-                                    type="number"
-                                    inputMode="decimal"
-                                    step="2.5"
-                                    placeholder={
-                                      metrics.suggestedLoad !== null
-                                        ? String(metrics.suggestedLoad)
-                                        : '—'
-                                    }
-                                    value={ex.actual_load ?? ''}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        actual_load:
-                                          e.target.value === ''
-                                            ? null
-                                            : parseFloat(e.target.value),
-                                      })
-                                    }
-                                  />
-                                </label>
-
-                                <label className="field-cell blue">
-                                  <span>REPS DONE</span>
-                                  <input
-                                    type="number"
-                                    inputMode="numeric"
-                                    min={0}
-                                    placeholder={String(metrics.effectiveReps || '')}
-                                    value={ex.actual_reps ?? ''}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        actual_reps:
-                                          e.target.value === ''
-                                            ? null
-                                            : parseInt(e.target.value, 10),
-                                      })
-                                    }
-                                  />
-                                </label>
-
-                                <label className="field-cell blue">
-                                  <span>ACTUAL RPE</span>
-                                  <input
-                                    type="number"
-                                    inputMode="decimal"
-                                    step="0.5"
-                                    min={4}
-                                    max={10}
-                                    placeholder="—"
-                                    value={ex.rpe ?? ''}
-                                    onChange={(e) =>
-                                      updateExerciseField(wIdx, day.id, ex.id, {
-                                        rpe:
-                                          e.target.value === ''
-                                            ? null
-                                            : parseFloat(e.target.value),
-                                      })
-                                    }
-                                  />
-                                </label>
-                              </div>
-
-                              {(metrics.e1rm !== null || metrics.volume !== null) && (
-                                <div className="ex-metrics-bar">
-                                  {metrics.e1rm !== null && (
-                                    <span className="metric-chip highlight">
-                                      e1RM {metrics.e1rm.toFixed(1)} {program.profile.unit}
-                                    </span>
-                                  )}
-                                  {metrics.pct1rm !== null && (
-                                    <span className="metric-chip">
-                                      {(metrics.pct1rm * 100).toFixed(1)}% 1RM
-                                    </span>
-                                  )}
-                                  {metrics.volume !== null && (
-                                    <span className="metric-chip">
-                                      Vol {metrics.volume} {program.profile.unit}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Quick-Add Exercise Sheet or Trigger */}
-                      {addingExerciseDayId === day.id ? (
-                        <div className="add-ex-builder">
-                          <div className="preset-filter-tabs">
-                            <button
-                              type="button"
-                              className={`preset-group-tab ${presetFilter === 'all' ? 'active' : ''}`}
-                              onClick={() => setPresetFilter('all')}
-                            >
-                              All ({DISTINCT_EXERCISE_PRESETS.length})
-                            </button>
-                            {PRESET_GROUPS.map((grp) => (
-                              <button
-                                key={grp.key}
-                                type="button"
-                                className={`preset-group-tab ${presetFilter === grp.key ? 'active' : ''}`}
-                                onClick={() => setPresetFilter(grp.key)}
-                              >
-                                <span className={`group-dot ${grp.accent}`} />
-                                {grp.shortLabel}
-                              </button>
+                        {/* Row 2: [Type of lift (warm up etc...)] + Last Week badge */}
+                        <div className="ex-row-type">
+                          <select
+                            className={`cat-badge-select ${accentClass}`}
+                            value={ex.category}
+                            onChange={(e) =>
+                              updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                category: e.target.value as ExerciseCategory,
+                              })
+                            }
+                          >
+                            {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                              <option key={val} value={val}>
+                                {lbl}
+                              </option>
                             ))}
-                          </div>
+                          </select>
+                          {prevHint && <span className="prev-wk-pill">{prevHint}</span>}
+                        </div>
 
-                          <div className="distinct-presets-grid">
-                            {DISTINCT_EXERCISE_PRESETS.filter(
-                              (p) => presetFilter === 'all' || p.group === presetFilter
-                            ).map((p) => {
-                              const grpMeta = PRESET_GROUPS.find((g) => g.key === p.group);
-                              const tone = grpMeta?.accent || 'blue';
-                              const isSelected = draftName === p.name;
-                              return (
-                                <button
-                                  key={p.name}
-                                  type="button"
-                                  className={`distinct-preset-btn tone-${tone} ${isSelected ? 'selected' : ''}`}
-                                  onClick={() => applyPresetToDraft(p)}
-                                >
-                                  <span className="dp-name">{p.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
+                        {/* Row 3: [Cue / description additional field] */}
+                        <input
+                          className="ex-cue-field"
+                          placeholder="Cue / notes (e.g. hold tension in the hole, 2ct pause)..."
+                          value={ex.coach_notes}
+                          onChange={(e) =>
+                            updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                              coach_notes: e.target.value,
+                            })
+                          }
+                        />
 
-                          <div className="builder-fields-grid">
-                            <input
-                              className="builder-input wide"
-                              placeholder="Exercise name"
-                              value={draftName}
-                              onChange={(e) => setDraftName(e.target.value)}
-                            />
-                            <select
-                              className="builder-input"
-                              value={draftCategory}
-                              onChange={(e) =>
-                                setDraftCategory(e.target.value as ExerciseCategory)
-                              }
-                            >
-                              {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
-                                <option key={val} value={val}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
+                        {/* Row 4: [Sets] [Reps] [RPE %] */}
+                        <div className="spacious-grid cols-3">
+                          <label className="spacious-box">
+                            <span className="box-lbl">SETS</span>
                             <input
                               type="number"
                               inputMode="numeric"
                               min={1}
-                              className="builder-input"
-                              placeholder="Sets"
-                              value={draftSets}
-                              onChange={(e) => setDraftSets(parseInt(e.target.value, 10) || 1)}
+                              value={ex.sets}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  sets: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                })
+                              }
                             />
+                          </label>
+
+                          <label className="spacious-box">
+                            <span className="box-lbl">REPS</span>
                             <input
-                              className="builder-input"
-                              placeholder="Rep range (e.g. 5-8)"
-                              value={draftRepScheme}
-                              onChange={(e) => setDraftRepScheme(e.target.value)}
+                              type="text"
+                              placeholder="5-8"
+                              value={ex.rep_scheme}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  rep_scheme: e.target.value,
+                                })
+                              }
                             />
+                          </label>
+
+                          <label className="spacious-box">
+                            <span className="box-lbl">RPE / %</span>
                             <input
-                              className="builder-input"
-                              placeholder="Intensity (RPE 7 / -10%)"
-                              value={draftIntensity}
-                              onChange={(e) => setDraftIntensity(e.target.value)}
+                              type="text"
+                              placeholder="RPE 7"
+                              value={ex.intensity}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  intensity: e.target.value,
+                                })
+                              }
                             />
+                          </label>
+                        </div>
+
+                        {/* Row 5: [Target Load] [Actual Load] */}
+                        <div className="spacious-grid cols-2">
+                          <label className="spacious-box">
+                            <span className="box-lbl">TARGET LOAD ({unitUpper})</span>
                             <input
                               type="number"
                               inputMode="decimal"
                               step="2.5"
-                              className="builder-input"
-                              placeholder="Target load (optional)"
-                              value={draftTargetLoad}
-                              onChange={(e) => setDraftTargetLoad(e.target.value)}
+                              placeholder={
+                                metrics.suggestedLoad !== null
+                                  ? String(metrics.suggestedLoad)
+                                  : '—'
+                              }
+                              value={ex.target_load ?? ''}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  target_load:
+                                    e.target.value === '' ? null : parseFloat(e.target.value),
+                                })
+                              }
                             />
-                            <input
-                              className="builder-input wide"
-                              placeholder="Coach notes / cue (optional)"
-                              value={draftNotes}
-                              onChange={(e) => setDraftNotes(e.target.value)}
-                            />
-                          </div>
+                          </label>
 
-                          <div className="builder-actions">
-                            <button
-                              type="button"
-                              className="secondary-btn compact-btn"
-                              onClick={() => setAddingExerciseDayId(null)}
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              className="primary-btn compact-btn"
-                              onClick={() => handleConfirmAddExercise(wIdx, day.id)}
-                            >
-                              <Check size={15} /> Add Exercise
-                            </button>
-                          </div>
+                          <label className="spacious-box logged-blue">
+                            <span className="box-lbl">ACTUAL LOAD ({unitUpper})</span>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="2.5"
+                              placeholder={
+                                metrics.suggestedLoad !== null
+                                  ? String(metrics.suggestedLoad)
+                                  : '—'
+                              }
+                              value={ex.actual_load ?? ''}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  actual_load:
+                                    e.target.value === '' ? null : parseFloat(e.target.value),
+                                })
+                              }
+                            />
+                          </label>
                         </div>
-                      ) : (
-                        <div className="day-card-footer">
+
+                        {/* Row 6: [LS RPE] + Hidable Stats Toggle */}
+                        <div className="spacious-ls-row">
+                          <label className="spacious-box logged-blue ls-rpe-box">
+                            <span className="box-lbl">LS RPE</span>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.5"
+                              min={4}
+                              max={10}
+                              placeholder="Last set RPE"
+                              value={ex.rpe ?? ''}
+                              onChange={(e) =>
+                                updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                  rpe:
+                                    e.target.value === '' ? null : parseFloat(e.target.value),
+                                })
+                              }
+                            />
+                          </label>
+
                           <button
                             type="button"
-                            className="add-ex-btn"
-                            onClick={() => openAddExerciseDrawer(day.id)}
+                            className={`metrics-drawer-toggle ${isMetricsOpen ? 'open' : ''}`}
+                            onClick={() => toggleMetrics(ex.id)}
                           >
-                            <Plus size={15} /> Add Exercise
+                            <span>{isMetricsOpen ? 'Hide Stats' : 'Stats'}</span>
+                            {isMetricsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                           </button>
-
-                          <input
-                            className="day-reflection-input"
-                            placeholder="Session reflection / cues..."
-                            value={day.reflection}
-                            onChange={(e) =>
-                              updateWeek(wIdx, (w) => ({
-                                ...w,
-                                days: w.days.map((d) =>
-                                  d.id === day.id ? { ...d, reflection: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
 
-                <button type="button" className="add-day-tile" onClick={() => handleAddDay(wIdx)}>
-                  <Plus size={18} /> Add Training Day to Week {week.week_number}
-                </button>
+                        {/* Hidable Portion: [VOLUME] [E1RM] / [%1RM estimated] [%1RM] */}
+                        {isMetricsOpen && (
+                          <div className="hidable-metrics-grid">
+                            <div className="metric-stat-box">
+                              <span className="stat-lbl">VOLUME</span>
+                              <strong className="stat-val">
+                                {metrics.volume !== null
+                                  ? `${metrics.volume.toLocaleString()} ${program.profile.unit}`
+                                  : '—'}
+                              </strong>
+                            </div>
+
+                            <div className="metric-stat-box">
+                              <span className="stat-lbl">E1RM</span>
+                              <strong className="stat-val text-blue">
+                                {metrics.e1rm !== null
+                                  ? `${metrics.e1rm.toFixed(1)} ${program.profile.unit}`
+                                  : '—'}
+                              </strong>
+                            </div>
+
+                            <div className="metric-stat-box">
+                              <span className="stat-lbl">%1RM ESTIMATED</span>
+                              <strong className="stat-val">
+                                {metrics.pct1rmEstimated !== null
+                                  ? `${(metrics.pct1rmEstimated * 100).toFixed(1)}%`
+                                  : '—'}
+                              </strong>
+                            </div>
+
+                            <div className="metric-stat-box">
+                              <span className="stat-lbl">%1RM</span>
+                              <strong className="stat-val">
+                                {metrics.pct1rm !== null
+                                  ? `${(metrics.pct1rm * 100).toFixed(1)}%`
+                                  : '—'}
+                              </strong>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Quick-Add Exercise Sheet or Trigger */}
+                {addingExerciseDayId === day.id ? (
+                  <div className="add-ex-builder">
+                    <div className="preset-filter-tabs">
+                      <button
+                        type="button"
+                        className={`preset-group-tab ${presetFilter === 'all' ? 'active' : ''}`}
+                        onClick={() => setPresetFilter('all')}
+                      >
+                        All ({DISTINCT_EXERCISE_PRESETS.length})
+                      </button>
+                      {PRESET_GROUPS.map((grp) => (
+                        <button
+                          key={grp.key}
+                          type="button"
+                          className={`preset-group-tab ${presetFilter === grp.key ? 'active' : ''}`}
+                          onClick={() => setPresetFilter(grp.key)}
+                        >
+                          <span className={`group-dot ${grp.accent}`} />
+                          {grp.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="distinct-presets-grid">
+                      {DISTINCT_EXERCISE_PRESETS.filter(
+                        (p) => presetFilter === 'all' || p.group === presetFilter
+                      ).map((p) => {
+                        const grpMeta = PRESET_GROUPS.find((g) => g.key === p.group);
+                        const tone = grpMeta?.accent || 'blue';
+                        const isSelected = draftName === p.name;
+                        return (
+                          <button
+                            key={p.name}
+                            type="button"
+                            className={`distinct-preset-btn tone-${tone} ${isSelected ? 'selected' : ''}`}
+                            onClick={() => applyPresetToDraft(p)}
+                          >
+                            <span className="dp-name">{p.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="builder-fields-grid">
+                      <input
+                        className="builder-input wide"
+                        placeholder="Exercise name"
+                        value={draftName}
+                        onChange={(e) => setDraftName(e.target.value)}
+                      />
+                      <select
+                        className="builder-input"
+                        value={draftCategory}
+                        onChange={(e) =>
+                          setDraftCategory(e.target.value as ExerciseCategory)
+                        }
+                      >
+                        {Object.entries(CATEGORY_LABELS).map(([val, lbl]) => (
+                          <option key={val} value={val}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        className="builder-input"
+                        placeholder="Sets"
+                        value={draftSets}
+                        onChange={(e) => setDraftSets(parseInt(e.target.value, 10) || 1)}
+                      />
+                      <input
+                        className="builder-input"
+                        placeholder="Reps / range (e.g. 5-8)"
+                        value={draftRepScheme}
+                        onChange={(e) => setDraftRepScheme(e.target.value)}
+                      />
+                      <input
+                        className="builder-input"
+                        placeholder="RPE / % (e.g. RPE 7, -10%)"
+                        value={draftIntensity}
+                        onChange={(e) => setDraftIntensity(e.target.value)}
+                      />
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="2.5"
+                        className="builder-input"
+                        placeholder="Target load (optional)"
+                        value={draftTargetLoad}
+                        onChange={(e) => setDraftTargetLoad(e.target.value)}
+                      />
+                      <input
+                        className="builder-input wide"
+                        placeholder="Cue / description (optional)"
+                        value={draftNotes}
+                        onChange={(e) => setDraftNotes(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="builder-actions">
+                      <button
+                        type="button"
+                        className="secondary-btn compact-btn"
+                        onClick={() => setAddingExerciseDayId(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="primary-btn compact-btn"
+                        onClick={() => handleConfirmAddExercise(safeWeekIdx, day.id)}
+                      >
+                        <Check size={15} /> Add Exercise
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="day-card-footer">
+                    <button
+                      type="button"
+                      className="add-ex-btn"
+                      onClick={() => openAddExerciseDrawer(day.id)}
+                    >
+                      <Plus size={15} /> Add Exercise
+                    </button>
+
+                    <input
+                      className="day-reflection-input"
+                      placeholder="Session reflection / cues..."
+                      value={day.reflection}
+                      onChange={(e) =>
+                        updateWeek(safeWeekIdx, (w) => ({
+                          ...w,
+                          days: w.days.map((d) =>
+                            d.id === day.id ? { ...d, reflection: e.target.value } : d
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+                )}
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+
+          <button
+            type="button"
+            className="add-day-tile"
+            onClick={() => handleAddDay(safeWeekIdx)}
+          >
+            <Plus size={18} /> Add Training Day to Week {week.week_number}
+          </button>
+        </div>
       </div>
     </div>
   );

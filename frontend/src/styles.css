@@ -1983,3 +1983,393 @@ body {
   font-weight: 600;
   color: var(--text-muted);
 }
+
+
+/* =========================================================
+   Viewport Lock + 4-Week Sliding Window + Spacious Card UI
+   ========================================================= */
+
+html,
+body,
+#root {
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+.app-shell,
+.tracker-root,
+.active-week-stage,
+.days-stack,
+.day-session-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.maxes-row-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 8px;
+  width: 100%;
+}
+
+.maxes-row-grid .max-pill {
+  min-width: 0;
+  width: 100%;
+}
+
+.maxes-row-grid .max-pill input {
+  width: 100%;
+  min-width: 0;
+}
+
+.meet-strip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+/* Strict Fixed-Width 4-Week Window Bar */
+.week-window-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  background: #121216;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 6px;
+}
+
+.week-step-btn,
+.week-add-circle-btn {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tile);
+  color: #ffffff;
+}
+
+.week-step-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.week-add-circle-btn {
+  background: var(--accent-blue-soft);
+  border-color: rgba(29, 155, 240, 0.4);
+  color: var(--accent-blue-bright);
+}
+
+.week-four-slots {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.week-slot-pill {
+  height: 36px;
+  min-width: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.week-slot-pill.active {
+  background: var(--accent-blue);
+  color: #ffffff;
+}
+
+@keyframes weekSlideFromRight {
+  from {
+    opacity: 0.45;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes weekSlideFromLeft {
+  from {
+    opacity: 0.45;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.anim-slide-left {
+  animation: weekSlideFromRight 0.2s ease-out;
+}
+
+.anim-slide-right {
+  animation: weekSlideFromLeft 0.2s ease-out;
+}
+
+.active-week-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Spacious Custom Exercise Card */
+.exercise-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ex-spacious-card {
+  background: #121216;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.ex-spacious-card.accent-blue {
+  border-left: 4px solid #1d9bf0;
+}
+.ex-spacious-card.accent-cyan {
+  border-left: 4px solid #06b6d4;
+}
+.ex-spacious-card.accent-violet {
+  border-left: 4px solid #8b5cf6;
+}
+.ex-spacious-card.accent-gold {
+  border-left: 4px solid #f2cc0f;
+}
+.ex-spacious-card.accent-emerald {
+  border-left: 4px solid #34d399;
+}
+.ex-spacious-card.accent-rose {
+  border-left: 4px solid #fb7185;
+}
+
+.ex-row-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ex-title-field {
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-size: 1.05rem;
+  font-weight: 700;
+  width: 100%;
+  min-width: 0;
+  outline: none;
+}
+
+.ex-row-type {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cat-badge-select {
+  background: var(--bg-tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  outline: none;
+}
+
+.cat-badge-select.accent-blue {
+  color: #38bdf8;
+  border-color: rgba(29, 155, 240, 0.38);
+  background: rgba(29, 155, 240, 0.12);
+}
+.cat-badge-select.accent-cyan {
+  color: #22d3ee;
+  border-color: rgba(6, 182, 212, 0.38);
+  background: rgba(6, 182, 212, 0.12);
+}
+.cat-badge-select.accent-violet {
+  color: #c4b5fd;
+  border-color: rgba(139, 92, 246, 0.38);
+  background: rgba(139, 92, 246, 0.14);
+}
+.cat-badge-select.accent-gold {
+  color: #f2cc0f;
+  border-color: rgba(242, 204, 15, 0.38);
+  background: rgba(242, 204, 15, 0.12);
+}
+.cat-badge-select.accent-emerald {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(52, 211, 153, 0.11);
+}
+.cat-badge-select.accent-rose {
+  color: #fda4af;
+  border-color: rgba(251, 113, 133, 0.38);
+  background: rgba(251, 113, 133, 0.12);
+}
+
+.ex-cue-field {
+  width: 100%;
+  background: #19191f;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 11px;
+  padding: 9px 12px;
+  color: #d4d4dc;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.ex-cue-field:focus {
+  border-color: var(--accent-blue);
+}
+
+.spacious-grid {
+  display: grid;
+  gap: 11px;
+  width: 100%;
+}
+
+.spacious-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.spacious-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.spacious-box {
+  background: #1b1b21;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.spacious-box .box-lbl {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.spacious-box input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.spacious-box.logged-blue {
+  background: rgba(29, 155, 240, 0.1);
+  border-color: rgba(29, 155, 240, 0.32);
+}
+
+.spacious-box.logged-blue .box-lbl {
+  color: var(--accent-blue-bright);
+}
+
+.spacious-box:focus-within {
+  border-color: var(--accent-blue-bright);
+}
+
+.spacious-ls-row {
+  display: flex;
+  align-items: stretch;
+  gap: 11px;
+}
+
+.ls-rpe-box {
+  flex: 1;
+}
+
+.metrics-drawer-toggle {
+  background: #1b1b21;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  padding: 0 14px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.metrics-drawer-toggle.open {
+  color: var(--accent-blue-bright);
+  border-color: rgba(29, 155, 240, 0.35);
+  background: rgba(29, 155, 240, 0.08);
+}
+
+/* Hidable 2x2 Metrics Grid: [VOLUME] [E1RM] / [%1RM ESTIMATED] [%1RM] */
+.hidable-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.metric-stat-box {
+  background: #0d0d10;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 11px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.stat-lbl {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.stat-val {
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
