@@ -136,9 +136,69 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
       setActiveWeekIdx(0);
       setSaveBadge(syncedWithServer ? 'synced' : 'device');
     });
-    setSheetCfg(getSheetSyncConfig());
-    setPendingCount(getPendingSheetUpdates().length);
+
+    const cfg = getSheetSyncConfig();
+    const pending = getPendingSheetUpdates();
+    setSheetCfg(cfg);
+    setPendingCount(pending.length);
+
+    // Auto-pull latest sheet on app open when Auto-Sync is ON and no local edits are queued
+    if (cfg.webAppUrl && cfg.autoSyncEnabled && pending.length === 0) {
+      setSheetSyncBusy('pulling');
+      pullProgramFromGoogleSheet(cfg)
+        .then(({ program: pulled }) => {
+          writeLocalProgram(pulled);
+          setProgram(pulled);
+          setSheetCfg(getSheetSyncConfig());
+          setSheetStatusMsg({ text: `Synced from Sheet ✓` });
+        })
+        .catch(() => {
+          // Stay silently on offline local data if no signal in the gym
+        })
+        .finally(() => setSheetSyncBusy('idle'));
+    } else if (cfg.webAppUrl && cfg.autoSyncEnabled && pending.length > 0) {
+      // Flush any offline edits queued from previous session
+      flushPendingSheetUpdates()
+        .then(({ writtenCells }) => {
+          setPendingCount(0);
+          if (writtenCells > 0) {
+            setSheetStatusMsg({ text: `Pushed ${writtenCells} queued cells ✓` });
+          }
+        })
+        .catch(() => {
+          // Keep queued for next online window
+        });
+    }
   }, [reloadKey]);
+
+  // Also auto-pull when returning to the iOS app from background (if no pending local edits)
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const cfg = getSheetSyncConfig();
+      if (!cfg.webAppUrl || !cfg.autoSyncEnabled) return;
+      if (getPendingSheetUpdates().length > 0) {
+        flushPendingSheetUpdates()
+          .then(({ writtenCells }) => {
+            setPendingCount(0);
+            if (writtenCells > 0) {
+              setSheetStatusMsg({ text: `Synced ${writtenCells} queued cells ✓` });
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+      pullProgramFromGoogleSheet(cfg)
+        .then(({ program: pulled }) => {
+          writeLocalProgram(pulled);
+          setProgram(pulled);
+          setSheetCfg(getSheetSyncConfig());
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   // Auto-slide the 4-pill week strip so activeWeekIdx starts the 4-slot window (e.g. W6 -> W6,W7,W8,W9)
   useEffect(() => {
@@ -514,7 +574,12 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     }));
 
     // Log-Only Writeback: enqueue ONLY ACTUAL LOAD & LS RPE for Google Sheets
-    if (updatedRefEntry && (updatedRefEntry as ExerciseEntry).sheet_ref) {
+    if (isLogField && sheetCfg.webAppUrl && !updatedRefEntry) {
+      setSheetStatusMsg({
+        text: 'Row not linked yet — tap Pull ↓ once to link with Sheet',
+        isError: true,
+      });
+    } else if (updatedRefEntry && (updatedRefEntry as ExerciseEntry).sheet_ref) {
       const entry = updatedRefEntry as ExerciseEntry;
       const q = enqueueSheetCellUpdate(entry.sheet_ref!, entry.actual_load, entry.rpe);
       setPendingCount(q.length);
@@ -526,7 +591,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
         }
         sheetFlushTimerRef.current = window.setTimeout(() => {
           runSheetFlush();
-        }, 900);
+        }, 650);
       }
     }
   };

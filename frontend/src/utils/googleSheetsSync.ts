@@ -89,12 +89,34 @@ export function enqueueSheetCellUpdate(
   return updated;
 }
 
+function parseAppsScriptJson<T>(rawText: string): T {
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('<')) {
+    if (/Script function not found/i.test(trimmed)) {
+      throw new Error(
+        'Apps Script error: doGet/doPost not found. Save Code.gs (Ctrl+S) and create a New Deployment.'
+      );
+    }
+    throw new Error(
+      'Google returned an HTML login/error page instead of JSON. In Apps Script -> Deploy -> Manage deployments, set "Who has access" to "Anyone" and ensure the URL ends with "/exec".'
+    );
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error('Invalid JSON response from Google Apps Script.');
+  }
+}
+
 export async function pullProgramFromGoogleSheet(
   overrideConfig?: SheetSyncConfig
 ): Promise<{ program: ProgramData; syncedAt: string }> {
   const cfg = overrideConfig ?? getSheetSyncConfig();
   if (!cfg.webAppUrl) {
     throw new Error('Add your Google Apps Script Web App URL in the iOS App tab first.');
+  }
+  if (!cfg.webAppUrl.includes('/exec')) {
+    throw new Error('Web App URL must end with "/exec" (not "/dev" or "/edit").');
   }
 
   const url = new URL(cfg.webAppUrl);
@@ -104,17 +126,19 @@ export async function pullProgramFromGoogleSheet(
   const res = await fetch(url.toString(), {
     method: 'GET',
     redirect: 'follow',
+    credentials: 'omit',
+    cache: 'no-store',
   });
   if (!res.ok) {
     throw new Error(`Google Sheet request failed (${res.status})`);
   }
 
-  const data = (await res.json()) as {
+  const data = parseAppsScriptJson<{
     ok: boolean;
     error?: string;
     synced_at?: string;
     program?: ProgramData;
-  };
+  }>(await res.text());
 
   if (!data.ok || !data.program) {
     throw new Error(data.error || 'Could not read program from Google Sheet.');
@@ -140,10 +164,12 @@ export async function pushCellUpdatesToGoogleSheet(
     return { writtenCells: 0, syncedAt: new Date().toISOString() };
   }
 
-  // text/plain avoids CORS OPTIONS preflight which Google Apps Script does not support
+  // text/plain + credentials: 'omit' avoids CORS preflight & iOS WebKit 302 cookie quirks
   const res = await fetch(cfg.webAppUrl, {
     method: 'POST',
     redirect: 'follow',
+    credentials: 'omit',
+    cache: 'no-store',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({
       secret: cfg.secret,
@@ -162,12 +188,12 @@ export async function pushCellUpdatesToGoogleSheet(
     throw new Error(`Google Sheet write failed (${res.status})`);
   }
 
-  const data = (await res.json()) as {
+  const data = parseAppsScriptJson<{
     ok: boolean;
     error?: string;
     written_cells?: number;
     synced_at?: string;
-  };
+  }>(await res.text());
   if (!data.ok) {
     throw new Error(data.error || 'Google Sheet rejected the update.');
   }
@@ -217,4 +243,40 @@ export async function pushAllLoggedRowsToGoogleSheet(
   const res = await pushCellUpdatesToGoogleSheet(updates);
   writePendingSheetUpdates([]);
   return { writtenCells: res.writtenCells };
+}
+
+/**
+ * Build a shareable #hash setup link so you can send your configured Apps Script
+ * URL + passcode from PC to iPhone without retyping a 90-char URL.
+ */
+export function buildMagicSyncLink(cfg: SheetSyncConfig): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const hashParams = new URLSearchParams();
+  hashParams.set('sheet_url', cfg.webAppUrl);
+  if (cfg.secret) hashParams.set('sheet_secret', cfg.secret);
+  if (cfg.sheetName) hashParams.set('sheet_tab', cfg.sheetName);
+  return `${base}#${hashParams.toString()}`;
+}
+
+/**
+ * Consume #sheet_url=... hash on startup, save config locally, and clean URL bar.
+ */
+export function consumeMagicSyncHash(): SheetSyncConfig | null {
+  const rawHash = window.location.hash.replace(/^#/, '');
+  if (!rawHash || !rawHash.includes('sheet_url=')) return null;
+  const params = new URLSearchParams(rawHash);
+  const url = (params.get('sheet_url') || '').trim();
+  if (!url) return null;
+
+  const saved = saveSheetSyncConfig({
+    webAppUrl: url,
+    secret: params.get('sheet_secret') || '',
+    sheetName: params.get('sheet_tab') || '',
+    autoSyncEnabled: true,
+    lastSyncedAt: null,
+  });
+
+  // Clean hash from address bar so passcode is not left visible
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  return saved;
 }

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ClipboardList,
@@ -17,12 +17,14 @@ import {
   loadSampleSquatSession,
   updateSessionLiftType,
   uploadAndAnalyzeVideo,
+  writeLocalProgram,
 } from './api';
 import { IosSettings } from './components/IosSettings';
 import { ProgramTracker } from './components/ProgramTracker';
 import { RepBreakdown } from './components/RepBreakdown';
 import { StoryPlayer } from './components/StoryPlayer';
 import type { AnalysisResult, LiftInputType, LiftType } from './types';
+import { consumeMagicSyncHash, pullProgramFromGoogleSheet } from './utils/googleSheetsSync';
 
 type AppTab = 'tracker' | 'analyzer' | 'settings';
 
@@ -48,6 +50,20 @@ export const App: React.FC = () => {
   const [showBarTrail, setShowBarTrail] = useState(true);
   const [showAngles, setShowAngles] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
+
+  // Auto-configure Google Sheet Sync when opened via a Magic Phone Setup Link (#sheet_url=...)
+  useEffect(() => {
+    const importedCfg = consumeMagicSyncHash();
+    if (!importedCfg) return;
+    pullProgramFromGoogleSheet(importedCfg)
+      .then(({ program }) => {
+        writeLocalProgram(program);
+        setTrackerReloadKey((k) => k + 1);
+      })
+      .catch(() => {
+        setTrackerReloadKey((k) => k + 1);
+      });
+  }, []);
 
   const handleFileSelected = async (file: File) => {
     setErrorMsg(null);

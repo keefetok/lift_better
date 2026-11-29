@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
+  Copy,
   Cpu,
   Download,
   FileSpreadsheet,
@@ -20,6 +21,7 @@ import {
 } from '../api';
 import type { ProgramData, SheetSyncConfig } from '../types';
 import {
+  buildMagicSyncLink,
   getSheetSyncConfig,
   pullProgramFromGoogleSheet,
   saveSheetSyncConfig,
@@ -235,6 +237,24 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
                 </>
               )}
             </button>
+
+            {sheetCfg.webAppUrl && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={async () => {
+                  const link = buildMagicSyncLink(sheetCfg);
+                  try {
+                    await navigator.clipboard.writeText(link);
+                    showSuccess('Phone setup link copied! Open it in iPhone Safari.');
+                  } catch {
+                    showSuccess(link);
+                  }
+                }}
+              >
+                <Copy size={15} /> Copy Phone Setup Link
+              </button>
+            )}
           </div>
         </div>
       </section>
