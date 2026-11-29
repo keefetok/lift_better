@@ -3098,3 +3098,23 @@ body,
   border: 1px solid rgba(248, 113, 113, 0.55);
   color: #fca5a5;
 }
+
+
+/* iOS-safe visually hidden file input (avoids display:none picker blocking on iOS WebKit) */
+.sr-file-input {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+}
+
+.disabled-link {
+  pointer-events: none;
+  opacity: 0.5;
+}

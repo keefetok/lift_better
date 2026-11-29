@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ClipboardList,
@@ -29,8 +29,6 @@ import { consumeMagicSyncHash, pullProgramFromGoogleSheet } from './utils/google
 type AppTab = 'tracker' | 'analyzer' | 'settings';
 
 export const App: React.FC = () => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   const [activeTab, setActiveTab] = useState<AppTab>('tracker');
   const [trackerReloadKey, setTrackerReloadKey] = useState(0);
   const [selectedInputLift, setSelectedInputLift] = useState<LiftInputType>('auto');
@@ -138,8 +136,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const triggerFilePicker = () => fileInputRef.current?.click();
-
   return (
     <div className="app-shell with-bottom-dock">
       <header className="top-nav">
@@ -158,10 +154,10 @@ export const App: React.FC = () => {
 
         <div className="nav-actions">
           <input
-            ref={fileInputRef}
+            id="lift-video-file-input"
             type="file"
-            accept="video/mp4,video/quicktime,video/webm,video/*"
-            hidden
+            accept="video/*"
+            className="sr-file-input"
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) {
@@ -172,15 +168,13 @@ export const App: React.FC = () => {
             }}
           />
           {activeTab === 'analyzer' && analysis && (
-            <button
-              type="button"
-              className="secondary-btn compact-btn"
-              onClick={triggerFilePicker}
-              disabled={isAnalyzing}
+            <label
+              htmlFor="lift-video-file-input"
+              className={`secondary-btn compact-btn ${isAnalyzing ? 'disabled-link' : ''}`}
             >
               <Upload size={15} />
               New Clip
-            </button>
+            </label>
           )}
         </div>
       </header>
@@ -191,7 +185,7 @@ export const App: React.FC = () => {
         <ProgramTracker reloadKey={trackerReloadKey} />
       ) : activeTab === 'settings' ? (
         <IosSettings onProgramReplaced={() => setTrackerReloadKey((k) => k + 1)} />
-      ) : !analysis ? (
+      ) : isAnalyzing || !analysis ? (
         <main
           className="upload-stage"
           onDragOver={(e) => e.preventDefault()}
@@ -245,11 +239,11 @@ export const App: React.FC = () => {
 
               <h3 className="section-subhead">Start Analysis</h3>
               <div className="action-tiles-grid">
-                <button type="button" className="hevy-tile primary-tile" onClick={triggerFilePicker}>
+                <label htmlFor="lift-video-file-input" className="hevy-tile primary-tile">
                   <Plus size={28} className="tile-icon" />
                   <span className="tile-title">Choose from Photos</span>
                   <span className="tile-caption">100% On-Device AI</span>
-                </button>
+                </label>
 
                 <button type="button" className="hevy-tile" onClick={handleLoadDemo}>
                   <Sparkles size={26} className="tile-icon" />

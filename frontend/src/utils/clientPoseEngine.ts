@@ -30,6 +30,8 @@ interface CachedClientSession {
 
 const CLIENT_SESSIONS = new Map<string, CachedClientSession>();
 let landmarkerPromise: Promise<PoseLandmarker> | null = null;
+// MediaPipe VIDEO mode requires strictly monotonic timestamps across ALL clips in a session
+let globalVideoClockMs = 0;
 
 async function getOnDevicePoseLandmarker(): Promise<PoseLandmarker> {
   if (!landmarkerPromise) {
@@ -48,7 +50,7 @@ async function getOnDevicePoseLandmarker(): Promise<PoseLandmarker> {
           minTrackingConfidence: 0.45,
         });
       } catch {
-        // Fallback to CPU delegate if WebGL delegate fails on older devices
+        // Fallback to CPU delegate if WebGL delegate fails on iOS/older devices
         return await PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath: POSE_MODEL_URL,
@@ -61,19 +63,89 @@ async function getOnDevicePoseLandmarker(): Promise<PoseLandmarker> {
           minTrackingConfidence: 0.45,
         });
       }
-    })();
+    })().catch((err) => {
+      // Never cache a rejected promise permanently
+      landmarkerPromise = null;
+      throw err;
+    });
   }
   return landmarkerPromise;
 }
 
 function seekVideoTo(video: HTMLVideoElement, timeSec: number): Promise<void> {
+  const safeTarget = Math.max(0, timeSec);
+  if (Math.abs(video.currentTime - safeTarget) < 0.004 && video.readyState >= 2) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
-    const onSeeked = () => {
-      video.removeEventListener('seeked', onSeeked);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('seeked', finish);
       resolve();
     };
-    video.addEventListener('seeked', onSeeked, { once: true });
-    video.currentTime = timeSec;
+    const timer = window.setTimeout(finish, 1200);
+    video.addEventListener('seeked', finish, { once: true });
+    try {
+      video.currentTime = safeTarget;
+    } catch {
+      finish();
+    }
+  });
+}
+
+function waitForVideoReady(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 2 && video.duration > 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('loadedmetadata', onMeta);
+      video.removeEventListener('error', onErr);
+    };
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onMeta = () => {
+      // On iOS Safari, nudging currentTime after metadata forces first-frame decode
+      if (video.readyState >= 2) {
+        onReady();
+      } else {
+        try {
+          video.currentTime = 0.01;
+        } catch {
+          // Ignore seek errors before ready
+        }
+      }
+    };
+    const onErr = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Could not decode this video format on your device.'));
+    };
+    const timer = window.setTimeout(() => {
+      if (video.videoWidth > 0 && video.duration > 0) {
+        onReady();
+      } else {
+        onErr();
+      }
+    }, 12000);
+
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('loadedmetadata', onMeta);
+    video.addEventListener('error', onErr);
+    video.load();
   });
 }
 
@@ -89,122 +161,136 @@ export async function analyzeVideoOnDevice(
   onProgress?.(4, 'Loading on-device Pose AI model...');
   const landmarker = await getOnDevicePoseLandmarker();
 
+  onProgress?.(8, 'Decoding video frames...');
   const videoBlobUrl = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.src = videoBlobUrl;
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
   video.preload = 'auto';
+  // iOS Safari requires the video element to be attached to DOM for reliable offscreen frame decode
+  video.style.position = 'fixed';
+  video.style.left = '-9999px';
+  video.style.top = '0';
+  video.style.width = '2px';
+  video.style.height = '2px';
+  video.style.opacity = '0.001';
+  video.style.pointerEvents = 'none';
+  document.body.appendChild(video);
 
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error('Unsupported video format on this device.'));
-  });
+  try {
+    await waitForVideoReady(video);
 
-  // Ensure first frame is decoded on iOS Safari
-  await seekVideoTo(video, 0.001);
+    const duration = Math.max(0.1, Number.isFinite(video.duration) ? video.duration : 0.1);
+    const srcWidth = video.videoWidth || 720;
+    const srcHeight = video.videoHeight || 1280;
 
-  const duration = Math.max(0.1, video.duration || 0);
-  const srcWidth = video.videoWidth || 720;
-  const srcHeight = video.videoHeight || 1280;
+    // 15 fps (12 fps for >25s clips) keeps iPhone 4K .MOV decoding fast & memory-safe
+    const sampleFps = duration > 25 ? 12 : 15;
+    const totalSamples = Math.max(2, Math.floor(duration * sampleFps));
 
-  // Sample at 20 fps (ideal balance of VBT precision & fast iPhone processing)
-  const sampleFps = 20;
-  const totalSamples = Math.max(2, Math.floor(duration * sampleFps));
+    const maxInfDim = 480;
+    const scale = Math.min(1, maxInfDim / Math.max(srcWidth, srcHeight));
+    const infW = Math.max(1, Math.round(srcWidth * scale));
+    const infH = Math.max(1, Math.round(srcHeight * scale));
 
-  const maxInfDim = 540;
-  const scale = Math.min(1, maxInfDim / Math.max(srcWidth, srcHeight));
-  const infW = Math.max(1, Math.round(srcWidth * scale));
-  const infH = Math.max(1, Math.round(srcHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = infW;
+    canvas.height = infH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: false });
+    if (!ctx) {
+      throw new Error('Could not initialize 2D canvas for pose tracking');
+    }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = infW;
-  canvas.height = infH;
-  const ctx = canvas.getContext('2d', { willReadFrequently: false });
-  if (!ctx) {
-    throw new Error('Could not initialize 2D canvas for pose tracking');
-  }
+    const rawFrames: RawPoseFrame[] = [];
+    const stepMs = Math.max(10, Math.round(1000 / sampleFps));
 
-  const rawFrames: RawPoseFrame[] = [];
-  let lastTsMs = -1;
+    for (let i = 0; i <= totalSamples; i += 1) {
+      const tSec = Math.min(Math.max(0, duration - 0.015), i / sampleFps);
+      await seekVideoTo(video, tSec);
+      ctx.drawImage(video, 0, 0, infW, infH);
 
-  for (let i = 0; i <= totalSamples; i += 1) {
-    const tSec = Math.min(duration - 0.001, i / sampleFps);
-    await seekVideoTo(video, Math.max(0, tSec));
-    ctx.drawImage(video, 0, 0, infW, infH);
+      // Monotonically advance global MediaPipe clock so 2nd/3rd uploads never throw timestamp errors
+      globalVideoClockMs += stepMs;
+      const result = landmarker.detectForVideo(canvas, globalVideoClockMs);
 
-    let tsMs = Math.round(tSec * 1000);
-    if (tsMs <= lastTsMs) tsMs = lastTsMs + 10;
-    lastTsMs = tsMs;
+      const joints: Record<string, JointPoint> = {};
+      let detected = false;
 
-    const result = landmarker.detectForVideo(canvas, tsMs);
-    const joints: Record<string, JointPoint> = {};
-    let detected = false;
-
-    if (result.landmarks && result.landmarks.length > 0) {
-      detected = true;
-      const lms = result.landmarks[0];
-      for (const [idxStr, name] of Object.entries(LANDMARK_MAP)) {
-        const lm = lms[Number(idxStr)];
-        if (lm) {
-          joints[name] = {
-            x: Math.round(lm.x * 100000) / 100000,
-            y: Math.round(lm.y * 100000) / 100000,
-            visibility: Math.round((lm.visibility ?? 1) * 10000) / 10000,
-          };
+      if (result.landmarks && result.landmarks.length > 0) {
+        detected = true;
+        const lms = result.landmarks[0];
+        for (const [idxStr, name] of Object.entries(LANDMARK_MAP)) {
+          const lm = lms[Number(idxStr)];
+          if (lm) {
+            joints[name] = {
+              x: Math.round(lm.x * 100000) / 100000,
+              y: Math.round(lm.y * 100000) / 100000,
+              visibility: Math.round((lm.visibility ?? 1) * 10000) / 10000,
+            };
+          }
         }
+      }
+
+      rawFrames.push({
+        frame_index: i,
+        timestamp: Math.round(tSec * 10000) / 10000,
+        detected,
+        joints,
+      });
+
+      if (i % 3 === 0 || i === totalSamples) {
+        const pct = Math.min(96, Math.round(((i + 1) / (totalSamples + 1)) * 86) + 10);
+        onProgress?.(pct, `Tracking barbell & joints (${pct}%)...`);
+        // Yield briefly so iOS repaints the progress bar smoothly
+        await new Promise((r) => window.setTimeout(r, 0));
       }
     }
 
-    rawFrames.push({
-      frame_index: i,
-      timestamp: Math.round((tsMs / 1000) * 10000) / 10000,
-      detected,
-      joints,
+    const metadata: VideoMetadata = {
+      width: srcWidth,
+      height: srcHeight,
+      fps: sampleFps,
+      frame_count: rawFrames.length,
+      duration: Math.round(duration * 1000) / 1000,
+    };
+
+    const sessionId = `device-${Date.now().toString(36)}`;
+    CLIENT_SESSIONS.set(sessionId, {
+      videoBlobUrl,
+      metadata,
+      effectiveFps: sampleFps,
+      rawFrames,
     });
 
-    if (i % 4 === 0 || i === totalSamples) {
-      const pct = Math.min(96, Math.round(((i + 1) / (totalSamples + 1)) * 92) + 5);
-      onProgress?.(pct, `Tracking barbell & joints (${pct}%)...`);
-    }
+    const { liftType, detectedLift, summary, reps, frames } = analyzePoseSequenceClient(
+      rawFrames,
+      sampleFps,
+      liftInput
+    );
+
+    onProgress?.(100, 'Done!');
+
+    return {
+      session_id: sessionId,
+      lift_type: liftType,
+      detected_lift_type: detectedLift,
+      video_url: videoBlobUrl,
+      export_available: false,
+      export_url: null,
+      metadata,
+      summary,
+      reps,
+      frames,
+    };
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
   }
-
-  const metadata: VideoMetadata = {
-    width: srcWidth,
-    height: srcHeight,
-    fps: sampleFps,
-    frame_count: rawFrames.length,
-    duration: Math.round(duration * 1000) / 1000,
-  };
-
-  const sessionId = `device-${Date.now().toString(36)}`;
-  CLIENT_SESSIONS.set(sessionId, {
-    videoBlobUrl,
-    metadata,
-    effectiveFps: sampleFps,
-    rawFrames,
-  });
-
-  const { liftType, detectedLift, summary, reps, frames } = analyzePoseSequenceClient(
-    rawFrames,
-    sampleFps,
-    liftInput
-  );
-
-  onProgress?.(100, 'Done!');
-
-  return {
-    session_id: sessionId,
-    lift_type: liftType,
-    detected_lift_type: detectedLift,
-    video_url: videoBlobUrl,
-    export_available: false,
-    export_url: null,
-    metadata,
-    summary,
-    reps,
-    frames,
-  };
 }
 
 export function reclassifyClientSession(
