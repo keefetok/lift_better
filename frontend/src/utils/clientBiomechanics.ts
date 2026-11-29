@@ -241,8 +241,101 @@ function argMinRange(arr: number[], start: number, endInclusive: number): number
   return bestIdx;
 }
 
+function smoothJointTrajectories(rawFrames: RawPoseFrame[], fps: number): RawPoseFrame[] {
+  const n = rawFrames.length;
+  if (n < 3) return rawFrames;
+
+  const jointNames = new Set<string>();
+  for (const rf of rawFrames) {
+    for (const k of Object.keys(rf.joints)) jointNames.add(k);
+  }
+
+  const maxGap = Math.max(2, Math.round(fps * 0.4));
+  const radius = Math.max(1, Math.min(3, Math.round(fps * 0.08)));
+
+  const smoothedPerJoint: Record<string, (JointPoint | null)[]> = {};
+
+  for (const name of jointNames) {
+    const xs: (number | null)[] = new Array(n).fill(null);
+    const ys: (number | null)[] = new Array(n).fill(null);
+    const vis: number[] = new Array(n).fill(0);
+
+    for (let i = 0; i < n; i += 1) {
+      const pt = rawFrames[i].joints[name];
+      if (pt && pt.visibility >= 0.35) {
+        xs[i] = pt.x;
+        ys[i] = pt.y;
+        vis[i] = pt.visibility;
+      }
+    }
+
+    // Fill only short occlusion gaps (<= maxGap frames) so occluded elbows/hips don't vanish or teleport
+    let lastValid = -1;
+    for (let i = 0; i < n; i += 1) {
+      if (xs[i] !== null) {
+        if (lastValid >= 0 && i - lastValid > 1 && i - lastValid <= maxGap) {
+          const span = i - lastValid;
+          const x0 = xs[lastValid] as number;
+          const y0 = ys[lastValid] as number;
+          const x1 = xs[i] as number;
+          const y1 = ys[i] as number;
+          const vMin = Math.min(vis[lastValid], vis[i]);
+          for (let j = lastValid + 1; j < i; j += 1) {
+            const t = (j - lastValid) / span;
+            xs[j] = x0 + t * (x1 - x0);
+            ys[j] = y0 + t * (y1 - y0);
+            vis[j] = Math.max(0.4, vMin * 0.85);
+          }
+        }
+        lastValid = i;
+      }
+    }
+
+    // Visibility-weighted triangular smoothing pass (zero-phase, preserves crisp rep timing)
+    const out: (JointPoint | null)[] = new Array(n).fill(null);
+    for (let i = 0; i < n; i += 1) {
+      if (xs[i] === null || ys[i] === null) {
+        const rawPt = rawFrames[i].joints[name];
+        if (rawPt) out[i] = rawPt;
+        continue;
+      }
+      let wSum = 0;
+      let xSum = 0;
+      let ySum = 0;
+      for (let k = -radius; k <= radius; k += 1) {
+        const idx = i + k;
+        if (idx < 0 || idx >= n || xs[idx] === null || ys[idx] === null) continue;
+        const w = (radius + 1 - Math.abs(k)) * Math.max(0.35, vis[idx]);
+        wSum += w;
+        xSum += (xs[idx] as number) * w;
+        ySum += (ys[idx] as number) * w;
+      }
+      if (wSum > 0) {
+        out[i] = {
+          x: Math.round((xSum / wSum) * 100000) / 100000,
+          y: Math.round((ySum / wSum) * 100000) / 100000,
+          visibility: Math.round(vis[i] * 10000) / 10000,
+        };
+      }
+    }
+    smoothedPerJoint[name] = out;
+  }
+
+  return rawFrames.map((rf, i) => {
+    const joints: Record<string, JointPoint> = {};
+    for (const name of jointNames) {
+      const pt = smoothedPerJoint[name][i];
+      if (pt) joints[name] = pt;
+    }
+    return {
+      ...rf,
+      joints,
+    };
+  });
+}
+
 export function analyzePoseSequenceClient(
-  rawFrames: RawPoseFrame[],
+  rawFramesInput: RawPoseFrame[],
   fps: number,
   requestedLift: 'auto' | LiftType = 'auto'
 ): {
@@ -252,6 +345,7 @@ export function analyzePoseSequenceClient(
   reps: RepMetric[];
   frames: FramePose[];
 } {
+  const rawFrames = smoothJointTrajectories(rawFramesInput, fps);
   const dominantSide = determineDominantSide(rawFrames);
   const detectedLift = classifyLiftType(rawFrames, dominantSide);
   const liftType: LiftType = requestedLift === 'auto' ? detectedLift : requestedLift;

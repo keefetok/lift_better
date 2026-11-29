@@ -3,10 +3,15 @@ import type { AnalysisResult, JointPoint, LiftInputType, LiftType, VideoMetadata
 import { analyzePoseSequenceClient, type RawPoseFrame } from './clientBiomechanics';
 
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
-const POSE_MODEL_URL =
+const POSE_MODEL_HEAVY_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task';
+const POSE_MODEL_FULL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
 
 const LANDMARK_MAP: Record<number, string> = {
+  0: 'nose',
+  7: 'left_ear',
+  8: 'right_ear',
   11: 'left_shoulder',
   12: 'right_shoulder',
   13: 'left_elbow',
@@ -19,6 +24,10 @@ const LANDMARK_MAP: Record<number, string> = {
   26: 'right_knee',
   27: 'left_ankle',
   28: 'right_ankle',
+  29: 'left_heel',
+  30: 'right_heel',
+  31: 'left_foot_index',
+  32: 'right_foot_index',
 };
 
 interface CachedClientSession {
@@ -37,32 +46,32 @@ async function getOnDevicePoseLandmarker(): Promise<PoseLandmarker> {
   if (!landmarkerPromise) {
     landmarkerPromise = (async () => {
       const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
-      try {
-        return await PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: POSE_MODEL_URL,
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numPoses: 1,
-          minPoseDetectionConfidence: 0.45,
-          minPosePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
-        });
-      } catch {
-        // Fallback to CPU delegate if WebGL delegate fails on iOS/older devices
-        return await PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: POSE_MODEL_URL,
-            delegate: 'CPU',
-          },
-          runningMode: 'VIDEO',
-          numPoses: 1,
-          minPoseDetectionConfidence: 0.45,
-          minPosePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
-        });
+      // Try Heavy model (best accuracy for occluded elbows/hips/feet) -> Full fallback, GPU -> CPU
+      const configs: Array<{ url: string; delegate: 'GPU' | 'CPU' }> = [
+        { url: POSE_MODEL_HEAVY_URL, delegate: 'GPU' },
+        { url: POSE_MODEL_HEAVY_URL, delegate: 'CPU' },
+        { url: POSE_MODEL_FULL_URL, delegate: 'GPU' },
+        { url: POSE_MODEL_FULL_URL, delegate: 'CPU' },
+      ];
+      let lastErr: unknown = null;
+      for (const cfg of configs) {
+        try {
+          return await PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: cfg.url,
+              delegate: cfg.delegate,
+            },
+            runningMode: 'VIDEO',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.5,
+            minPosePresenceConfidence: 0.5,
+            minTrackingConfidence: 0.55,
+          });
+        } catch (err) {
+          lastErr = err;
+        }
       }
+      throw lastErr || new Error('Could not initialize on-device Pose AI model');
     })().catch((err) => {
       // Never cache a rejected promise permanently
       landmarkerPromise = null;
@@ -191,7 +200,8 @@ export async function analyzeVideoOnDevice(
     const sampleFps = duration > 25 ? 12 : 15;
     const totalSamples = Math.max(2, Math.floor(duration * sampleFps));
 
-    const maxInfDim = 480;
+    // 640px max dim gives ~78% more pixel detail on elbows, hips, knees & feet than 480px
+    const maxInfDim = 640;
     const scale = Math.min(1, maxInfDim / Math.max(srcWidth, srcHeight));
     const infW = Math.max(1, Math.round(srcWidth * scale));
     const infH = Math.max(1, Math.round(srcHeight * scale));
@@ -695,47 +705,100 @@ export async function exportStoryVideoOnDevice(
 
     if (pose && pose.detected) {
       const dom = analysis.summary.dominant_side;
-      const segs: [string, string][] = [
-        ['left_ankle', 'left_knee'],
-        ['left_knee', 'left_hip'],
-        ['right_ankle', 'right_knee'],
-        ['right_knee', 'right_hip'],
-        ['left_hip', 'right_hip'],
-        [`${dom}_hip`, `${dom}_shoulder`],
-        [`${dom}_shoulder`, `${dom}_elbow`],
-        [`${dom}_elbow`, `${dom}_wrist`],
-      ];
+      const opp = dom === 'left' ? 'right' : 'left';
+      const joints = pose.joints;
 
-      ctx.strokeStyle = 'rgba(29, 155, 240, 0.96)';
-      ctx.lineWidth = 3.2;
-      ctx.lineCap = 'round';
-      for (const [a, b] of segs) {
-        const ja = pose.joints[a];
-        const jb = pose.joints[b];
-        if (ja && jb && ja.visibility >= 0.3 && jb.visibility >= 0.3) {
+      const drawSeg = (a: string, b: string, color: string, width: number, minVis: number) => {
+        const ja = joints[a];
+        const jb = joints[b];
+        if (ja && jb && ja.visibility >= minVis && jb.visibility >= minVis) {
           const [ax, ay] = toPx(ja.x, ja.y);
           const [bx, by] = toPx(jb.x, jb.y);
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(bx, by);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = width;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+      };
+
+      const farSegs: [string, string][] = [
+        [`${opp}_shoulder`, `${opp}_elbow`],
+        [`${opp}_elbow`, `${opp}_wrist`],
+        [`${opp}_hip`, `${opp}_shoulder`],
+        [`${opp}_hip`, `${opp}_knee`],
+        [`${opp}_knee`, `${opp}_ankle`],
+        [`${opp}_ankle`, `${opp}_heel`],
+        [`${opp}_heel`, `${opp}_foot_index`],
+        [`${opp}_ankle`, `${opp}_foot_index`],
+      ];
+      for (const [a, b] of farSegs) drawSeg(a, b, 'rgba(56, 189, 248, 0.45)', 2.4, 0.45);
+
+      const nearSegs: [string, string][] = [
+        ['left_shoulder', 'right_shoulder'],
+        ['left_hip', 'right_hip'],
+        [`${dom}_hip`, `${dom}_shoulder`],
+        [`${dom}_shoulder`, `${dom}_elbow`],
+        [`${dom}_elbow`, `${dom}_wrist`],
+        [`${dom}_hip`, `${dom}_knee`],
+        [`${dom}_knee`, `${dom}_ankle`],
+        [`${dom}_ankle`, `${dom}_heel`],
+        [`${dom}_heel`, `${dom}_foot_index`],
+        [`${dom}_ankle`, `${dom}_foot_index`],
+      ];
+      for (const [a, b] of nearSegs) drawSeg(a, b, 'rgba(29, 155, 240, 0.96)', 3.2, 0.35);
+
+      const headPt =
+        joints[`${dom}_ear`] && joints[`${dom}_ear`].visibility >= 0.4
+          ? joints[`${dom}_ear`]
+          : joints.nose && joints.nose.visibility >= 0.4
+            ? joints.nose
+            : null;
+      const lSh = joints.left_shoulder;
+      const rSh = joints.right_shoulder;
+      const domSh = joints[`${dom}_shoulder`];
+      if (headPt) {
+        const neckBase =
+          lSh && rSh && lSh.visibility >= 0.35 && rSh.visibility >= 0.35
+            ? { x: 0.5 * (lSh.x + rSh.x), y: 0.5 * (lSh.y + rSh.y) }
+            : domSh && domSh.visibility >= 0.35
+              ? { x: domSh.x, y: domSh.y }
+              : null;
+        if (neckBase) {
+          const [nx, ny] = toPx(neckBase.x, neckBase.y);
+          const [hx, hy] = toPx(headPt.x, headPt.y);
+          ctx.beginPath();
+          ctx.moveTo(nx, ny);
+          ctx.lineTo(hx, hy);
+          ctx.strokeStyle = 'rgba(29, 155, 240, 0.96)';
+          ctx.lineWidth = 2.8;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(hx, hy, 10, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.lineWidth = 2;
           ctx.stroke();
         }
       }
 
       const nodes = [
-        'left_ankle',
-        'left_knee',
-        'left_hip',
-        'right_ankle',
-        'right_knee',
-        'right_hip',
         `${dom}_shoulder`,
         `${dom}_elbow`,
         `${dom}_wrist`,
+        `${dom}_hip`,
+        `${dom}_knee`,
+        `${dom}_ankle`,
+        `${dom}_heel`,
+        `${dom}_foot_index`,
+        `${opp}_knee`,
+        `${opp}_ankle`,
       ];
       for (const name of nodes) {
-        const j = pose.joints[name];
-        if (j && j.visibility >= 0.3) {
+        const j = joints[name];
+        if (j && j.visibility >= 0.35) {
           const [jx, jy] = toPx(j.x, j.y);
           ctx.beginPath();
           ctx.arc(jx, jy, 5, 0, Math.PI * 2);

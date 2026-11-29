@@ -27,10 +27,10 @@ export const RepBreakdown: React.FC<RepBreakdownProps> = ({
         <thead>
           <tr>
             <th>Rep</th>
-            <th>Concentric</th>
-            <th>Eccentric</th>
+            <th>Conc.</th>
+            <th>Ecc.</th>
             {liftType === 'squat' && <th>Depth</th>}
-            <th>Timestamp</th>
+            <th>Time</th>
           </tr>
         </thead>
         <tbody>
@@ -39,21 +39,23 @@ export const RepBreakdown: React.FC<RepBreakdownProps> = ({
               key={rep.rep_number}
               className={`rep-row ${rep.is_slowest && reps.length > 1 ? 'slowest-row' : ''}`}
               onClick={() => onJumpToRep(rep.concentric_start_time)}
-              title="Click to jump to sticking point / concentric initiation"
+              title="Tap to jump to rep"
             >
               <td>
                 <span className="rep-badge">#{rep.rep_number}</span>
               </td>
               <td>
-                <span className={rep.is_slowest && reps.length > 1 ? 'text-gold bold' : 'bold'}>
-                  {rep.concentric_duration.toFixed(2)}s
-                </span>
-                {rep.is_slowest && reps.length > 1 && (
-                  <span className="mini-tag gold">GRIND</span>
-                )}
-                {rep.is_fastest && reps.length > 1 && (
-                  <span className="mini-tag blue">FASTEST</span>
-                )}
+                <div className="rep-conc-cell">
+                  <span className={rep.is_slowest && reps.length > 1 ? 'text-gold bold' : 'bold'}>
+                    {rep.concentric_duration.toFixed(2)}s
+                  </span>
+                  {rep.is_slowest && reps.length > 1 && (
+                    <span className="mini-tag gold">GRIND</span>
+                  )}
+                  {rep.is_fastest && reps.length > 1 && (
+                    <span className="mini-tag blue">FAST</span>
+                  )}
+                </div>
               </td>
               <td className="muted">{rep.eccentric_duration.toFixed(2)}s</td>
               {liftType === 'squat' && (
@@ -61,7 +63,7 @@ export const RepBreakdown: React.FC<RepBreakdownProps> = ({
                   {rep.depth_passed === null ? (
                     <span className="muted">—</span>
                   ) : rep.depth_passed ? (
-                    <span className="depth-ok">IPF Parallel ✓</span>
+                    <span className="depth-ok">Depth ✓</span>
                   ) : (
                     <span className="depth-high">High</span>
                   )}

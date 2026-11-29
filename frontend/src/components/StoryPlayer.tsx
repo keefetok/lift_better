@@ -37,6 +37,8 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const lastUiTimeRef = useRef<number>(-1);
+  const pendingSeekRef = useRef<number | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
@@ -45,14 +47,53 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
 
   const videoSrc = localVideoUrl || analysis.video_url;
 
+  // Ensure iOS Safari / Standalone PWA decodes and paints the first video frame immediately
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !videoSrc) return;
+    v.muted = isMuted;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', 'true');
+    v.setAttribute('x-webkit-airplay', 'deny');
+
+    const onLoadedMeta = () => {
+      const target = pendingSeekRef.current ?? 0.001;
+      pendingSeekRef.current = null;
+      try {
+        v.currentTime = Math.min(target, Math.max(0.001, (v.duration || 0.1) - 0.01));
+      } catch {
+        // Ignore seek errors on initial load
+      }
+    };
+
+    v.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+    v.load();
+    return () => {
+      v.removeEventListener('loadedmetadata', onLoadedMeta);
+    };
+  }, [videoSrc]);
+
+  // Keep DOM muted property synced with state
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.muted = isMuted;
+    }
+  }, [isMuted]);
+
   // Handle external seek requests (e.g. clicking a rep row)
   useEffect(() => {
     if (!seekRequest || !videoRef.current) return;
-    videoRef.current.currentTime = seekRequest.time;
+    const v = videoRef.current;
+    if (v.readyState >= 1) {
+      v.currentTime = seekRequest.time;
+    } else {
+      pendingSeekRef.current = seekRequest.time;
+    }
+    lastUiTimeRef.current = seekRequest.time;
     setCurrentTime(seekRequest.time);
   }, [seekRequest]);
 
-  // Draw pose overlay onto canvas aligned with rendered video box
+  // Draw pose overlay onto canvas aligned pixel-for-pixel with rendered video frame
   useEffect(() => {
     let rafId = 0;
 
@@ -61,7 +102,11 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
       const canvas = overlayRef.current;
       if (video && canvas) {
         const t = video.currentTime || 0;
-        setCurrentTime(t);
+        // Throttle React state updates to ~30Hz (and skip when paused) to prevent iOS jank
+        if (Math.abs(t - lastUiTimeRef.current) >= 0.03) {
+          lastUiTimeRef.current = t;
+          setCurrentTime(t);
+        }
 
         const dpr = window.devicePixelRatio || 1;
         const cw = canvas.clientWidth;
@@ -83,34 +128,20 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
             const videoAspect = vw / Math.max(1, vh);
             const boxAspect = cw / Math.max(1, ch);
 
-            // Compute actual rendered sub-rectangle for object-fit: cover / contain
-            const useContain = videoAspect > 1.35;
+            // Exact object-fit: contain projection so 100% of lifter (head to feet) is visible & aligned
             let drawW = cw;
             let drawH = ch;
             let offX = 0;
             let offY = 0;
 
-            if (useContain) {
-              if (videoAspect > boxAspect) {
-                drawW = cw;
-                drawH = cw / videoAspect;
-                offY = (ch - drawH) / 2;
-              } else {
-                drawH = ch;
-                drawW = ch * videoAspect;
-                offX = (cw - drawW) / 2;
-              }
+            if (videoAspect > boxAspect) {
+              drawW = cw;
+              drawH = cw / videoAspect;
+              offY = (ch - drawH) / 2;
             } else {
-              // object-fit: cover for vertical / 3:4 gym clips
-              if (videoAspect > boxAspect) {
-                drawH = ch;
-                drawW = ch * videoAspect;
-                offX = (cw - drawW) / 2;
-              } else {
-                drawW = cw;
-                drawH = cw / videoAspect;
-                offY = (ch - drawH) / 2;
-              }
+              drawH = ch;
+              drawW = ch * videoAspect;
+              offX = (cw - drawW) / 2;
             }
 
             const toPx = (nx: number, ny: number): [number, number] => [
@@ -136,80 +167,151 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
                   if (i === 0) ctx.moveTo(bx, by);
                   else ctx.lineTo(bx, by);
                 });
-                ctx.strokeStyle = 'rgba(242, 204, 15, 0.62)';
-                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = 'rgba(242, 204, 15, 0.72)';
+                ctx.lineWidth = 2.6;
                 ctx.lineJoin = 'round';
+                ctx.lineCap = 'round';
                 ctx.stroke();
               }
             }
 
             if (pose && pose.detected && showSkeleton) {
               const dom = analysis.summary.dominant_side;
+              const opp = dom === 'left' ? 'right' : 'left';
               const joints = pose.joints;
-              const segments: [string, string][] = [
-                ['left_ankle', 'left_knee'],
-                ['left_knee', 'left_hip'],
-                ['right_ankle', 'right_knee'],
-                ['right_knee', 'right_hip'],
-                ['left_hip', 'right_hip'],
-                [`${dom}_hip`, `${dom}_shoulder`],
-                [`${dom}_shoulder`, `${dom}_elbow`],
-                [`${dom}_elbow`, `${dom}_wrist`],
-              ];
 
-              // Electric Blue skeleton lines matching Hevy palette
-              ctx.strokeStyle = 'rgba(29, 155, 240, 0.95)';
-              ctx.lineWidth = 2.5;
-              ctx.lineCap = 'round';
-
-              segments.forEach(([aName, bName]) => {
+              const drawSegment = (
+                aName: string,
+                bName: string,
+                color: string,
+                width: number,
+                minVis = 0.4
+              ) => {
                 const ja = joints[aName];
                 const jb = joints[bName];
-                if (ja && jb && ja.visibility >= 0.3 && jb.visibility >= 0.3) {
+                if (ja && jb && ja.visibility >= minVis && jb.visibility >= minVis) {
                   const [ax, ay] = toPx(ja.x, ja.y);
                   const [bx, by] = toPx(jb.x, jb.y);
                   ctx.beginPath();
                   ctx.moveTo(ax, ay);
                   ctx.lineTo(bx, by);
+                  ctx.strokeStyle = color;
+                  ctx.lineWidth = width;
+                  ctx.lineCap = 'round';
                   ctx.stroke();
                 }
-              });
+              };
 
-              // White joint nodes
-              const nodeNames = [
-                'left_ankle',
-                'left_knee',
-                'left_hip',
-                'right_ankle',
-                'right_knee',
-                'right_hip',
+              // 1. Far-side limbs (subtle translucent blue so side-view occlusion stays clean)
+              const farColor = 'rgba(56, 189, 248, 0.42)';
+              const farSegments: [string, string][] = [
+                [`${opp}_shoulder`, `${opp}_elbow`],
+                [`${opp}_elbow`, `${opp}_wrist`],
+                [`${opp}_hip`, `${opp}_shoulder`],
+                [`${opp}_hip`, `${opp}_knee`],
+                [`${opp}_knee`, `${opp}_ankle`],
+                [`${opp}_ankle`, `${opp}_heel`],
+                [`${opp}_heel`, `${opp}_foot_index`],
+                [`${opp}_ankle`, `${opp}_foot_index`],
+              ];
+              farSegments.forEach(([a, b]) => drawSegment(a, b, farColor, 2, 0.45));
+
+              // 2. Core + near-side (dominant) limbs in crisp Electric Blue
+              const nearColor = 'rgba(29, 155, 240, 0.96)';
+              const nearSegments: [string, string][] = [
+                ['left_shoulder', 'right_shoulder'],
+                ['left_hip', 'right_hip'],
+                [`${dom}_hip`, `${dom}_shoulder`],
+                [`${dom}_shoulder`, `${dom}_elbow`],
+                [`${dom}_elbow`, `${dom}_wrist`],
+                [`${dom}_hip`, `${dom}_knee`],
+                [`${dom}_knee`, `${dom}_ankle`],
+                [`${dom}_ankle`, `${dom}_heel`],
+                [`${dom}_heel`, `${dom}_foot_index`],
+                [`${dom}_ankle`, `${dom}_foot_index`],
+              ];
+              nearSegments.forEach(([a, b]) => drawSegment(a, b, nearColor, 2.7, 0.35));
+
+              // 3. Head & Neck connector (mid-shoulder -> ear/nose)
+              const lSh = joints.left_shoulder;
+              const rSh = joints.right_shoulder;
+              const domSh = joints[`${dom}_shoulder`];
+              const headPt =
+                (joints[`${dom}_ear`] && joints[`${dom}_ear`].visibility >= 0.4
+                  ? joints[`${dom}_ear`]
+                  : joints.nose && joints.nose.visibility >= 0.4
+                    ? joints.nose
+                    : null);
+              if (headPt) {
+                const neckBase =
+                  lSh && rSh && lSh.visibility >= 0.35 && rSh.visibility >= 0.35
+                    ? { x: 0.5 * (lSh.x + rSh.x), y: 0.5 * (lSh.y + rSh.y) }
+                    : domSh && domSh.visibility >= 0.35
+                      ? { x: domSh.x, y: domSh.y }
+                      : null;
+                if (neckBase) {
+                  const [nx, ny] = toPx(neckBase.x, neckBase.y);
+                  const [hx, hy] = toPx(headPt.x, headPt.y);
+                  ctx.beginPath();
+                  ctx.moveTo(nx, ny);
+                  ctx.lineTo(hx, hy);
+                  ctx.strokeStyle = nearColor;
+                  ctx.lineWidth = 2.4;
+                  ctx.stroke();
+
+                  // Subtle head halo ring
+                  ctx.beginPath();
+                  ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+                  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+                  ctx.lineWidth = 1.8;
+                  ctx.stroke();
+                }
+              }
+
+              // 4. Joint nodes (near-side bright white, far-side smaller muted white)
+              const drawJoint = (name: string, radius: number, alpha: number, minVis: number) => {
+                const j = joints[name];
+                if (!j || j.visibility < minVis) return;
+                const [jx, jy] = toPx(j.x, j.y);
+                ctx.beginPath();
+                ctx.arc(jx, jy, radius, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = `rgba(14, 16, 22, ${alpha * 0.75})`;
+                ctx.stroke();
+              };
+
+              [
+                `${opp}_shoulder`,
+                `${opp}_elbow`,
+                `${opp}_wrist`,
+                `${opp}_hip`,
+                `${opp}_knee`,
+                `${opp}_ankle`,
+                `${opp}_foot_index`,
+              ].forEach((n) => drawJoint(n, 3.1, 0.55, 0.45));
+
+              [
                 `${dom}_shoulder`,
                 `${dom}_elbow`,
                 `${dom}_wrist`,
-              ];
-              nodeNames.forEach((name) => {
-                const j = joints[name];
-                if (j && j.visibility >= 0.3) {
-                  const [jx, jy] = toPx(j.x, j.y);
-                  ctx.beginPath();
-                  ctx.arc(jx, jy, 4.2, 0, Math.PI * 2);
-                  ctx.fillStyle = '#ffffff';
-                  ctx.fill();
-                  ctx.lineWidth = 1;
-                  ctx.strokeStyle = 'rgba(20, 20, 26, 0.7)';
-                  ctx.stroke();
-                }
-              });
+                `${dom}_hip`,
+                `${dom}_knee`,
+                `${dom}_ankle`,
+                `${dom}_heel`,
+                `${dom}_foot_index`,
+              ].forEach((n) => drawJoint(n, 4.2, 1, 0.35));
 
-              // Yellow barbell sleeve marker with translucent dark ring
+              // 5. Yellow barbell sleeve marker with translucent dark ring
               if (pose.bar_x !== null && pose.bar_y !== null) {
                 const [bx, by] = toPx(pose.bar_x, pose.bar_y);
                 ctx.beginPath();
                 ctx.arc(bx, by, 12, 0, Math.PI * 2);
                 ctx.fillStyle = 'rgba(18, 18, 24, 0.58)';
                 ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = 'rgba(245, 209, 66, 0.45)';
+                ctx.lineWidth = 1.2;
+                ctx.strokeStyle = 'rgba(245, 209, 66, 0.5)';
                 ctx.stroke();
 
                 ctx.beginPath();
@@ -257,7 +359,16 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
-      v.play();
+      v.muted = isMuted;
+      const playPromise = v.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // iOS Safari fallback: force muted if unmuted autoplay/play was rejected
+          v.muted = true;
+          setIsMuted(true);
+          v.play().catch(() => {});
+        });
+      }
     } else {
       v.pause();
     }
@@ -267,7 +378,12 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
     const v = videoRef.current;
     if (!v) return;
     const clamped = Math.max(0, Math.min(analysis.metadata.duration || v.duration || 0, t));
-    v.currentTime = clamped;
+    if (v.readyState >= 1) {
+      v.currentTime = clamped;
+    } else {
+      pendingSeekRef.current = clamped;
+    }
+    lastUiTimeRef.current = clamped;
     setCurrentTime(clamped);
   };
 
@@ -288,9 +404,6 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
     }
   };
 
-  const isWideVideo =
-    analysis.metadata.width / Math.max(1, analysis.metadata.height) > 1.35;
-
   const liftHeading = {
     squat: 'SQUAT',
     bench: 'BENCH PRESS',
@@ -305,7 +418,8 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
         <video
           ref={videoRef}
           src={videoSrc}
-          className={`lift-video ${isWideVideo ? 'fit-contain' : 'fit-cover'}`}
+          className="lift-video fit-contain"
+          preload="auto"
           playsInline
           muted={isMuted}
           loop
@@ -313,6 +427,13 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
           onPause={() => setIsPlaying(false)}
         />
         <canvas ref={overlayRef} className="pose-overlay-canvas" />
+        {!isPlaying && (
+          <div className="video-play-overlay" aria-hidden="true">
+            <div className="video-play-badge">
+              <Play size={24} fill="#ffffff" />
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="transport-bar">
