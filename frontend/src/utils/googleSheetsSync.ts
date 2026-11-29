@@ -150,7 +150,9 @@ export async function pullProgramFromGoogleSheet(
 }
 
 /**
- * Push ONLY ACTUAL LOAD & LS RPE cell updates to Google Sheet via CORS-simple text/plain POST.
+ * Push ONLY ACTUAL LOAD & LS RPE cell updates to Google Sheet.
+ * Uses GET (?action=write&updates=...) for small batches so iOS Safari / Standalone PWAs
+ * never hit WebKit's cross-origin POST -> 302 redirect bug, falling back to POST for large batches.
  */
 export async function pushCellUpdatesToGoogleSheet(
   updates: SheetCellUpdate[],
@@ -164,7 +166,51 @@ export async function pushCellUpdatesToGoogleSheet(
     return { writtenCells: 0, syncedAt: new Date().toISOString() };
   }
 
-  // text/plain + credentials: 'omit' avoids CORS preflight & iOS WebKit 302 cookie quirks
+  const compactUpdates = updates.map((u) => ({
+    row: u.row,
+    actual_load_col: u.actual_load_col,
+    ls_rpe_col: u.ls_rpe_col,
+    actual_load: u.actual_load,
+    rpe: u.rpe,
+  }));
+
+  const serializedUpdates = JSON.stringify(compactUpdates);
+
+  // Prefer GET writeback when URL stays under ~3500 chars (100% reliable on iOS Safari)
+  if (serializedUpdates.length <= 3200) {
+    const getUrl = new URL(cfg.webAppUrl);
+    getUrl.searchParams.set('action', 'write');
+    if (cfg.secret) getUrl.searchParams.set('secret', cfg.secret);
+    if (cfg.sheetName) getUrl.searchParams.set('sheet', cfg.sheetName);
+    getUrl.searchParams.set('updates', serializedUpdates);
+
+    const res = await fetch(getUrl.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error(`Google Sheet write failed (${res.status})`);
+    }
+    const data = parseAppsScriptJson<{
+      ok: boolean;
+      error?: string;
+      mode?: string;
+      written_cells?: number;
+      synced_at?: string;
+      program?: ProgramData;
+    }>(await res.text());
+
+    // If user hasn't redeployed Code.gs with action=write yet, old doGet returns { program } -> fallback to POST
+    if (data.ok && data.mode === 'get_write') {
+      const syncedAt = data.synced_at || new Date().toISOString();
+      saveSheetSyncConfig({ ...cfg, lastSyncedAt: syncedAt });
+      return { writtenCells: data.written_cells ?? updates.length, syncedAt };
+    }
+  }
+
+  // Fallback to POST for large batches or older Code.gs deployment
   const res = await fetch(cfg.webAppUrl, {
     method: 'POST',
     redirect: 'follow',
@@ -174,13 +220,7 @@ export async function pushCellUpdatesToGoogleSheet(
     body: JSON.stringify({
       secret: cfg.secret,
       sheet: cfg.sheetName,
-      updates: updates.map((u) => ({
-        row: u.row,
-        actual_load_col: u.actual_load_col,
-        ls_rpe_col: u.ls_rpe_col,
-        actual_load: u.actual_load,
-        rpe: u.rpe,
-      })),
+      updates: compactUpdates,
     }),
   });
 

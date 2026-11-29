@@ -73,9 +73,34 @@ function toNumOrNull_(val) {
   return isFinite(n) ? n : null;
 }
 
+function applyCellUpdates_(sheet, updates) {
+  let writtenCount = 0;
+  updates.forEach(function (u) {
+    const row = Number(u.row);
+    const loadCol = Number(u.actual_load_col);
+    const rpeCol = Number(u.ls_rpe_col);
+    if (!row || row < 2) return;
+
+    if (loadCol && loadCol >= 1 && "actual_load" in u) {
+      const val = u.actual_load === null || u.actual_load === undefined ? "" : Number(u.actual_load);
+      sheet.getRange(row, loadCol).setValue(val);
+      writtenCount += 1;
+    }
+
+    if (rpeCol && rpeCol >= 1 && "rpe" in u) {
+      const val = u.rpe === null || u.rpe === undefined ? "" : Number(u.rpe);
+      sheet.getRange(row, rpeCol).setValue(val);
+      writtenCount += 1;
+    }
+  });
+  SpreadsheetApp.flush();
+  return writtenCount;
+}
+
 /**
- * GET ?secret=...&sheet=... -> Reads the full multi-week block from Google Sheets
- * and attaches exact 1-based (row, actual_load_col, ls_rpe_col) coordinates to every lift.
+ * GET:
+ * - Default (?secret=...&sheet=...) -> Pulls full multi-week block + cell coordinates.
+ * - Write (?action=write&secret=...&updates=[...]) -> iOS-safe Log-Only Writeback via GET!
  */
 function doGet(e) {
   try {
@@ -85,6 +110,19 @@ function doGet(e) {
     }
 
     const sheet = getTargetSheet_(params.sheet);
+
+    // iOS Safari-safe writeback via GET (avoids WebKit POST -> 302 redirect issues)
+    if (params.action === "write") {
+      const updates = JSON.parse(params.updates || "[]");
+      const writtenCount = applyCellUpdates_(sheet, Array.isArray(updates) ? updates : []);
+      return jsonResponse_({
+        ok: true,
+        mode: "get_write",
+        written_cells: writtenCount,
+        synced_at: new Date().toISOString(),
+      });
+    }
+
     const values = sheet.getDataRange().getDisplayValues();
     const numRows = values.length;
 
@@ -270,31 +308,11 @@ function doPost(e) {
 
     const sheet = getTargetSheet_(payload.sheet);
     const updates = Array.isArray(payload.updates) ? payload.updates : [];
-    let writtenCount = 0;
-
-    updates.forEach(function (u) {
-      const row = Number(u.row);
-      const loadCol = Number(u.actual_load_col);
-      const rpeCol = Number(u.ls_rpe_col);
-      if (!row || row < 2) return;
-
-      if (loadCol && loadCol >= 1 && "actual_load" in u) {
-        const val = u.actual_load === null || u.actual_load === undefined ? "" : Number(u.actual_load);
-        sheet.getRange(row, loadCol).setValue(val);
-        writtenCount += 1;
-      }
-
-      if (rpeCol && rpeCol >= 1 && "rpe" in u) {
-        const val = u.rpe === null || u.rpe === undefined ? "" : Number(u.rpe);
-        sheet.getRange(row, rpeCol).setValue(val);
-        writtenCount += 1;
-      }
-    });
-
-    SpreadsheetApp.flush();
+    const writtenCount = applyCellUpdates_(sheet, updates);
 
     return jsonResponse_({
       ok: true,
+      mode: "post_write",
       written_cells: writtenCount,
       synced_at: new Date().toISOString(),
     });

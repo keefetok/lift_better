@@ -3066,3 +3066,35 @@ body,
 .ios-toggle.on .ios-toggle-knob {
   transform: translateX(20px);
 }
+
+
+/* Floating Sync Feedback Toast above Bottom Dock */
+.floating-sync-toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  max-width: calc(100vw - 32px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(12px);
+}
+
+.floating-sync-toast.ok {
+  background: rgba(16, 26, 38, 0.94);
+  border: 1px solid rgba(29, 155, 240, 0.55);
+  color: #38bdf8;
+}
+
+.floating-sync-toast.err {
+  background: rgba(42, 16, 18, 0.94);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+}

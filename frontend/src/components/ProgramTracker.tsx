@@ -103,7 +103,17 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [sheetStatusMsg, setSheetStatusMsg] = useState<{ text: string; isError?: boolean } | null>(
     null
   );
+  const [floatingToast, setFloatingToast] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  );
   const sheetFlushTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showFloatingToast = (text: string, isError = false) => {
+    setFloatingToast({ text, isError });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setFloatingToast(null), 3200);
+  };
 
   // Add-Exercise iOS Bottom Sheet state
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
@@ -468,6 +478,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const runSheetFlush = async () => {
     const cfg = getSheetSyncConfig();
     if (!cfg.webAppUrl) return;
+    if (getPendingSheetUpdates().length === 0) return;
     setSheetSyncBusy('pushing');
     setSheetStatusMsg(null);
     try {
@@ -475,15 +486,28 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
       setPendingCount(0);
       setSheetCfg(getSheetSyncConfig());
       if (writtenCells > 0) {
-        setSheetStatusMsg({ text: `Synced ${writtenCells} cell${writtenCells === 1 ? '' : 's'} to Sheet ✓` });
+        const msg = `Synced ${writtenCells} cell${writtenCells === 1 ? '' : 's'} to Sheet ✓`;
+        setSheetStatusMsg({ text: msg });
+        showFloatingToast(msg, false);
       }
     } catch (err) {
-      setSheetStatusMsg({
-        text: err instanceof Error ? err.message : 'Offline — queued for Sheet sync',
-        isError: true,
-      });
+      const msg = err instanceof Error ? err.message : 'Offline — queued for Sheet sync';
+      setSheetStatusMsg({ text: msg, isError: true });
+      showFloatingToast(msg, true);
     } finally {
       setSheetSyncBusy('idle');
+    }
+  };
+
+  const flushImmediatelyIfAutoSync = () => {
+    const cfg = getSheetSyncConfig();
+    if (!cfg.webAppUrl || !cfg.autoSyncEnabled) return;
+    if (sheetFlushTimerRef.current) {
+      window.clearTimeout(sheetFlushTimerRef.current);
+      sheetFlushTimerRef.current = null;
+    }
+    if (getPendingSheetUpdates().length > 0) {
+      runSheetFlush();
     }
   };
 
@@ -575,10 +599,9 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
     // Log-Only Writeback: enqueue ONLY ACTUAL LOAD & LS RPE for Google Sheets
     if (isLogField && sheetCfg.webAppUrl && !updatedRefEntry) {
-      setSheetStatusMsg({
-        text: 'Row not linked yet — tap Pull ↓ once to link with Sheet',
-        isError: true,
-      });
+      const msg = 'Row not linked — tap Pull ↓ once to link with Sheet';
+      setSheetStatusMsg({ text: msg, isError: true });
+      showFloatingToast(msg, true);
     } else if (updatedRefEntry && (updatedRefEntry as ExerciseEntry).sheet_ref) {
       const entry = updatedRefEntry as ExerciseEntry;
       const q = enqueueSheetCellUpdate(entry.sheet_ref!, entry.actual_load, entry.rpe);
@@ -1271,6 +1294,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                       : '—'
                                   }
                                   value={ex.actual_load ?? ''}
+                                  onBlur={flushImmediatelyIfAutoSync}
                                   onChange={(e) =>
                                     updateExerciseField(safeWeekIdx, day.id, ex.id, {
                                       actual_load:
@@ -1413,6 +1437,16 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
           </button>
         </div>
       </div>
+
+      {/* Floating Sync Toast above Bottom Dock so iPhone users see live writeback feedback */}
+      {floatingToast && (
+        <div
+          className={`floating-sync-toast ${floatingToast.isError ? 'err' : 'ok'}`}
+          role="status"
+        >
+          {floatingToast.text}
+        </div>
+      )}
 
       {/* Revised iOS Bottom Sheet Modal for Adding Exercises (Zero Overflow, Clean Labels) */}
       {targetSheetDay && (

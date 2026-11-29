@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lift-better-ios-v11';
+const CACHE_NAME = 'lift-better-ios-v12';
 const APP_SHELL = [
   './',
   './index.html',
