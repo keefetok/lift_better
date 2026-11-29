@@ -2860,3 +2860,67 @@ body,
 .add-ex-full-btn:active {
   background: rgba(29, 155, 240, 0.2);
 }
+
+
+/* Collapsible Individual Lift Cards */
+.ex-spacious-card.is-collapsed {
+  padding-top: 13px;
+  padding-bottom: 13px;
+  gap: 0;
+}
+
+.ex-spacious-card.is-collapsed::before {
+  top: 10px;
+  bottom: 10px;
+}
+
+.lift-collapse-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.lift-collapse-btn:hover {
+  color: var(--accent-blue-bright);
+}
+
+.collapsed-lift-summary-btn {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.collapsed-lift-name {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collapsed-lift-meta {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent-blue-bright);
+  background: var(--accent-blue-soft);
+  border: 1px solid rgba(29, 155, 240, 0.25);
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}

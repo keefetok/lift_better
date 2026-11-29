@@ -56,14 +56,10 @@ const TARGET_RPE_OPTIONS: { value: string; label: string }[] = RPE_VALUES.map((v
   value: `RPE ${v}`,
   label: `@${v}`,
 }));
-const BACKOFF_PCT_OPTIONS: string[] = ['-5%', '-8%', '-10%', '-12%', '-15%'];
-const FIXED_PCT_OPTIONS: string[] = ['65%', '70%', '75%', '80%', '85%', '90%'];
 
 const ALL_STANDARD_INTENSITIES = new Set([
   '',
   ...TARGET_RPE_OPTIONS.map((o) => o.value),
-  ...BACKOFF_PCT_OPTIONS,
-  ...FIXED_PCT_OPTIONS,
 ]);
 
 function makeId(prefix: string) {
@@ -84,6 +80,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [showSummary, setShowSummary] = useState(false);
   const [expandedMetricsMap, setExpandedMetricsMap] = useState<Record<string, boolean>>({});
   const [collapsedDaysMap, setCollapsedDaysMap] = useState<Record<string, boolean>>({});
+  const [collapsedLiftsMap, setCollapsedLiftsMap] = useState<Record<string, boolean>>({});
 
   // Add-Exercise iOS Bottom Sheet state
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
@@ -252,6 +249,10 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
   const toggleDayCollapsed = (dayId: string) => {
     setCollapsedDaysMap((prev) => ({ ...prev, [dayId]: !prev[dayId] }));
+  };
+
+  const toggleLiftCollapsed = (exId: string) => {
+    setCollapsedLiftsMap((prev) => ({ ...prev, [exId]: !prev[exId] }));
   };
 
   const updateWeek = (weekIdx: number, updater: (w: TrainingWeek) => TrainingWeek) => {
@@ -797,23 +798,69 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
                         const accentClass = getCategoryAccentClass(ex.category);
                         const isMetricsOpen = Boolean(expandedMetricsMap[ex.id]);
+                        const isLiftCollapsed = Boolean(collapsedLiftsMap[ex.id]);
                         const hasCustomIntensity =
                           ex.intensity && !ALL_STANDARD_INTENSITIES.has(ex.intensity);
 
+                        const summaryParts: string[] = [`${ex.sets}×${ex.rep_scheme}`];
+                        if (ex.actual_load !== null) {
+                          summaryParts.push(`${ex.actual_load}${program.profile.unit}`);
+                        } else if (ex.target_load !== null) {
+                          summaryParts.push(`${ex.target_load}${program.profile.unit}`);
+                        }
+                        if (ex.rpe !== null) {
+                          summaryParts.push(`@${ex.rpe}`);
+                        }
+
                         return (
-                          <div key={ex.id} className={`ex-spacious-card ${accentClass}`}>
-                            {/* Row 1: [Name of lift] */}
+                          <div
+                            key={ex.id}
+                            className={`ex-spacious-card ${accentClass} ${
+                              isLiftCollapsed ? 'is-collapsed' : ''
+                            }`}
+                          >
+                            {/* Row 1: Collapse Toggle + [Name of lift] + Remove */}
                             <div className="ex-row-title">
-                              <input
-                                className="ex-title-field"
-                                value={ex.name}
-                                placeholder="Exercise name"
-                                onChange={(e) =>
-                                  updateExerciseField(safeWeekIdx, day.id, ex.id, {
-                                    name: e.target.value,
-                                  })
-                                }
-                              />
+                              <button
+                                type="button"
+                                className="lift-collapse-btn"
+                                onClick={() => toggleLiftCollapsed(ex.id)}
+                                aria-expanded={!isLiftCollapsed}
+                                title={isLiftCollapsed ? 'Expand lift' : 'Collapse lift'}
+                              >
+                                {isLiftCollapsed ? (
+                                  <ChevronRight size={16} />
+                                ) : (
+                                  <ChevronDown size={16} />
+                                )}
+                              </button>
+
+                              {isLiftCollapsed ? (
+                                <button
+                                  type="button"
+                                  className="collapsed-lift-summary-btn"
+                                  onClick={() => toggleLiftCollapsed(ex.id)}
+                                >
+                                  <span className="collapsed-lift-name">
+                                    {ex.name || 'Untitled Lift'}
+                                  </span>
+                                  <span className="collapsed-lift-meta">
+                                    {summaryParts.join(' · ')}
+                                  </span>
+                                </button>
+                              ) : (
+                                <input
+                                  className="ex-title-field"
+                                  value={ex.name}
+                                  placeholder="Exercise name"
+                                  onChange={(e) =>
+                                    updateExerciseField(safeWeekIdx, day.id, ex.id, {
+                                      name: e.target.value,
+                                    })
+                                  }
+                                />
+                              )}
+
                               <button
                                 type="button"
                                 className="row-del-btn"
@@ -824,6 +871,8 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                               </button>
                             </div>
 
+                            {!isLiftCollapsed && (
+                              <>
                             {/* Row 2: [Type of lift] + Last Week badge */}
                             <div className="ex-row-type">
                               <div className="select-pill-wrap">
@@ -891,7 +940,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                               </label>
 
                               <label className="spacious-box select-box">
-                                <span className="box-lbl">RPE / %</span>
+                                <span className="box-lbl">RPE</span>
                                 <div className="custom-select-row">
                                   <select
                                     className="box-select"
@@ -906,27 +955,11 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                     {hasCustomIntensity && (
                                       <option value={ex.intensity}>{ex.intensity}</option>
                                     )}
-                                    <optgroup label="Target RPE (4 – 10)">
-                                      {TARGET_RPE_OPTIONS.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="Back-off Drop %">
-                                      {BACKOFF_PCT_OPTIONS.map((opt) => (
-                                        <option key={opt} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="% of 1RM">
-                                      {FIXED_PCT_OPTIONS.map((opt) => (
-                                        <option key={opt} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </optgroup>
+                                    {TARGET_RPE_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
                                   </select>
                                   <ChevronDown size={14} className="select-chevron" />
                                 </div>
@@ -1066,6 +1099,8 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                                   </strong>
                                 </div>
                               </div>
+                            )}
+                              </>
                             )}
                           </div>
                         );
@@ -1257,7 +1292,7 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                   </label>
 
                   <label className="spacious-box select-box">
-                    <span className="box-lbl">RPE / %</span>
+                    <span className="box-lbl">RPE</span>
                     <div className="custom-select-row">
                       <select
                         className="box-select"
@@ -1265,27 +1300,11 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
                         onChange={(e) => setDraftIntensity(e.target.value)}
                       >
                         <option value="">—</option>
-                        <optgroup label="Target RPE (4 – 10)">
-                          {TARGET_RPE_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Back-off Drop %">
-                          {BACKOFF_PCT_OPTIONS.map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="% of 1RM">
-                          {FIXED_PCT_OPTIONS.map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </optgroup>
+                        {TARGET_RPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </select>
                       <ChevronDown size={14} className="select-chevron" />
                     </div>
