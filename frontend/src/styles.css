@@ -3692,3 +3692,283 @@ body,
   flex-direction: column;
   gap: 7px;
 }
+
+/* =========================================================
+   AI RPE Judge, Personal Calibration & Gemini Coach Card
+   ========================================================= */
+
+.rpe-conf-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tile);
+  color: var(--text-muted);
+}
+
+.rpe-conf-pill.cal {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.rpe-conf-pill.high {
+  background: var(--accent-blue-soft);
+  border-color: rgba(29, 155, 240, 0.45);
+  color: var(--accent-blue-bright);
+}
+
+.rpe-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.rpe-score-badge {
+  min-width: 78px;
+  height: 68px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(29, 155, 240, 0.2), rgba(29, 155, 240, 0.06));
+  border: 1px solid rgba(29, 155, 240, 0.45);
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  padding: 12px 10px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rpe-at {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--accent-blue-bright);
+  margin-right: 1px;
+}
+
+.rpe-score-badge strong {
+  font-size: 2rem;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.rpe-hero-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rpe-rir-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.rpe-summary-text {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  line-height: 1.38;
+}
+
+.rpe-factors-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rpe-factor-chip {
+  font-size: 0.73rem;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rpe-factor-chip b {
+  color: #f4f4f6;
+  font-weight: 700;
+}
+
+.rpe-factor-chip.primary {
+  border-color: rgba(29, 155, 240, 0.35);
+  background: rgba(29, 155, 240, 0.1);
+}
+
+.rpe-factor-chip.up {
+  border-color: rgba(249, 115, 22, 0.35);
+  background: rgba(249, 115, 22, 0.1);
+}
+
+.rpe-factor-chip.up b {
+  color: #fdba74;
+}
+
+.rpe-factor-chip.down {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.rpe-factor-chip.down b {
+  color: #6ee7b7;
+}
+
+.rpe-calibrate-box {
+  background: var(--bg-tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rpe-cal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rpe-cal-label {
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rpe-cal-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.rpe-cal-select {
+  background: #101014;
+  border: 1px solid var(--border-subtle);
+  color: #ffffff;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.rpe-cal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rpe-cal-toast {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.gemini-coach-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gemini-ask-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(29, 155, 240, 0.16));
+  color: #e9d5ff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.gemini-ask-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.gemini-setup-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px dashed rgba(167, 139, 250, 0.35);
+  background: rgba(139, 92, 246, 0.08);
+  color: #c4b5fd;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.gemini-err-line {
+  font-size: 0.76rem;
+  color: #fca5a5;
+}
+
+.gemini-verdict-box {
+  background: rgba(139, 92, 246, 0.09);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  border-radius: 13px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gemini-verdict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gemini-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #c4b5fd;
+}
+
+.gemini-rpe-pill {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.gemini-verdict-text {
+  font-size: 0.8rem;
+  color: #e5e5ea;
+  line-height: 1.4;
+}
+
+.gemini-cues-list {
+  margin-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.76rem;
+  color: #cbd5e1;
+}

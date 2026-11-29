@@ -27,6 +27,44 @@ export interface WorldJointPoint {
   visibility: number;
 }
 
+export interface RpeJudgeFactor {
+  label: string;
+  value: string;
+  impact: 'primary' | 'up' | 'down' | 'neutral';
+}
+
+export interface RpeJudgeEstimate {
+  rpe: number;
+  rir_label: string;
+  confidence: 'high' | 'moderate' | 'low';
+  calibrated: boolean;
+  calibration_samples: number;
+  calibration_offset: number;
+  base_vbt_rpe: number;
+  factors: RpeJudgeFactor[];
+  summary: string;
+}
+
+export interface PersonalRpeCalibrationSample {
+  id: string;
+  timestamp: string;
+  lift_type: LiftType;
+  actual_rpe: number;
+  estimated_raw_rpe: number;
+  last_rep_velocity_ms: number | null;
+  last_rep_conc_sec: number;
+  dropoff_pct: number;
+  rep_count: number;
+}
+
+export interface GeminiCoachVerdict {
+  rpe: number;
+  rir_label: string;
+  verdict: string;
+  cues: string[];
+  model: string;
+}
+
 export interface SymmetryReport {
   camera_view: CameraViewAngle;
   confidence: 'high' | 'moderate' | 'low_side_view';
@@ -134,6 +172,7 @@ export interface LiftSummary {
   slowest_velocity_ms?: number | null;
   max_drift_cm?: number | null;
   symmetry?: SymmetryReport;
+  rpe_judge?: RpeJudgeEstimate;
 }
 
 export interface AnalysisResult {

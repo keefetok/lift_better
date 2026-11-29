@@ -7,6 +7,7 @@ import type {
   RepMetric,
   WorldJointPoint,
 } from '../types';
+import { computeOnDeviceRpeJudge } from './rpeJudge';
 import { analyzeSymmetryAndSetup } from './symmetryBiomechanics';
 
 export interface RawPoseFrame {
@@ -919,6 +920,7 @@ export function analyzePoseSequenceClient(
     const fastest = Math.round(Math.min(...times) * 100) / 100;
     const slowest = Math.round(Math.max(...times) * 100) / 100;
     const dropoff = slowest > 0 ? Math.round((1 - fastest / slowest) * 1000) / 10 : 0;
+    const rpeJudge = computeOnDeviceRpeJudge(reps, liftType, dropoff, symmetryReport);
     summary = {
       rep_count: reps.length,
       avg_concentric_time: avg,
@@ -942,6 +944,7 @@ export function analyzePoseSequenceClient(
       slowest_velocity_ms: vels.length ? Math.round(Math.min(...vels) * 100) / 100 : null,
       max_drift_cm: drifts.length ? Math.round(Math.max(...drifts) * 10) / 10 : null,
       symmetry: symmetryReport,
+      rpe_judge: rpeJudge,
     };
   } else {
     summary = {

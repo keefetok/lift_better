@@ -24,10 +24,12 @@ import { ClipPrepStage } from './components/ClipPrepStage';
 import { IosSettings } from './components/IosSettings';
 import { ProgramTracker } from './components/ProgramTracker';
 import { RepBreakdown } from './components/RepBreakdown';
+import { RpeJudgePanel } from './components/RpeJudgePanel';
 import { StoryPlayer } from './components/StoryPlayer';
 import { SymmetryPanel } from './components/SymmetryPanel';
 import type { AnalysisResult, ClipPrepConfig, LiftInputType, LiftType } from './types';
 import { consumeMagicSyncHash, pullProgramFromGoogleSheet } from './utils/googleSheetsSync';
+import { computeOnDeviceRpeJudge } from './utils/rpeJudge';
 
 type AppTab = 'tracker' | 'analyzer' | 'settings';
 
@@ -485,6 +487,30 @@ export const App: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            <RpeJudgePanel
+              analysis={analysis}
+              videoUrl={localVideoUrl || analysis.video_url}
+              onCalibrationUpdated={() => {
+                setAnalysis((prev) => {
+                  if (!prev) return prev;
+                  const updatedJudge = computeOnDeviceRpeJudge(
+                    prev.reps,
+                    prev.lift_type,
+                    prev.summary.velocity_dropoff_pct,
+                    prev.summary.symmetry
+                  );
+                  return {
+                    ...prev,
+                    summary: {
+                      ...prev.summary,
+                      rpe_judge: updatedJudge,
+                    },
+                  };
+                });
+              }}
+              onOpenSettings={() => setActiveTab('settings')}
+            />
 
             {analysis.summary.symmetry && (
               <SymmetryPanel

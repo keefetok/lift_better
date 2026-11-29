@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Brain,
   CheckCircle2,
   Cloud,
   Copy,
@@ -20,12 +21,14 @@ import {
   writeLocalProgram,
 } from '../api';
 import type { ProgramData, SheetSyncConfig } from '../types';
+import { getGeminiApiKey, setGeminiApiKey } from '../utils/geminiRpeCoach';
 import {
   buildMagicSyncLink,
   getSheetSyncConfig,
   pullProgramFromGoogleSheet,
   saveSheetSyncConfig,
 } from '../utils/googleSheetsSync';
+import { clearCalibrationSamples, loadCalibrationSamples } from '../utils/rpeJudge';
 import { importRtsSpreadsheetCsv } from '../utils/rtsCsvImporter';
 
 interface IosSettingsProps {
@@ -37,6 +40,8 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
   const csvImportRef = useRef<HTMLInputElement | null>(null);
 
   const [sheetCfg, setSheetCfg] = useState<SheetSyncConfig>(() => getSheetSyncConfig());
+  const [geminiKey, setGeminiKey] = useState<string>(() => getGeminiApiKey());
+  const [calCount, setCalCount] = useState<number>(() => loadCalibrationSamples().length);
   const [isConnectingSheet, setIsConnectingSheet] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
@@ -253,6 +258,68 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
                 }}
               >
                 <Copy size={15} /> Copy Phone Setup Link
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* AI RPE Coach (Gemini) & Personal Calibration Card */}
+      <section className="panel-card">
+        <div className="panel-header">
+          <h3>
+            <Brain size={18} /> AI RPE Coach &amp; Calibration
+          </h3>
+          <span className={`status-pill ${geminiKey ? 'ok' : 'info'}`}>
+            {geminiKey ? 'Gemini Ready ✓' : `${calCount} Calibrated`}
+          </span>
+        </div>
+
+        <p className="settings-note">
+          The on-device RPE judge runs 100% offline and learns your personal bar-speed bias as you
+          confirm sets ({calCount} logged). Optionally add a free{' '}
+          <strong>Google Gemini API key</strong> (stored only on this device) for visual keyframe
+          second opinions.
+        </p>
+
+        <div className="sheet-config-stack">
+          <label className="spacious-box">
+            <span className="box-lbl">GEMINI API KEY (OPTIONAL · FREE AT AISTUDIO.GOOGLE.COM)</span>
+            <input
+              type="password"
+              placeholder="AIza..."
+              value={geminiKey}
+              onChange={(e) => setGeminiKey(e.target.value)}
+            />
+          </label>
+
+          <div className="backup-actions-row">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => {
+                setGeminiApiKey(geminiKey);
+                showSuccess(
+                  geminiKey.trim()
+                    ? 'Gemini AI Coach key saved locally on this device!'
+                    : 'Gemini API key cleared.'
+                );
+              }}
+            >
+              Save Gemini Key
+            </button>
+
+            {calCount > 0 && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => {
+                  clearCalibrationSamples();
+                  setCalCount(0);
+                  showSuccess('Personal RPE calibration reset.');
+                }}
+              >
+                <RotateCcw size={14} /> Reset Calibration ({calCount})
               </button>
             )}
           </div>
