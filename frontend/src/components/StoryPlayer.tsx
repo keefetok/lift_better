@@ -46,6 +46,9 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
 
   const videoSrc = localVideoUrl || analysis.video_url;
+  const trimStart = analysis.summary.trim_start_sec ?? 0;
+  const trimEnd = analysis.summary.trim_end_sec ?? analysis.metadata.duration;
+  const clipDuration = Math.max(0.1, trimEnd - trimStart);
 
   // Ensure iOS Safari / Standalone PWA decodes and paints the first video frame immediately
   useEffect(() => {
@@ -56,8 +59,12 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
     v.setAttribute('webkit-playsinline', 'true');
     v.setAttribute('x-webkit-airplay', 'deny');
 
+    const initialTarget = Math.max(0.001, trimStart);
+    setCurrentTime(initialTarget);
+    lastUiTimeRef.current = initialTarget;
+
     const onLoadedMeta = () => {
-      const target = pendingSeekRef.current ?? 0.001;
+      const target = pendingSeekRef.current ?? initialTarget;
       pendingSeekRef.current = null;
       try {
         v.currentTime = Math.min(target, Math.max(0.001, (v.duration || 0.1) - 0.01));
@@ -71,7 +78,7 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
     return () => {
       v.removeEventListener('loadedmetadata', onLoadedMeta);
     };
-  }, [videoSrc]);
+  }, [videoSrc, trimStart]);
 
   // Keep DOM muted property synced with state
   useEffect(() => {
@@ -101,7 +108,12 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
       const video = videoRef.current;
       const canvas = overlayRef.current;
       if (video && canvas) {
-        const t = video.currentTime || 0;
+        let t = video.currentTime || trimStart;
+        // Loop cleanly inside trimmed window [trimStart, trimEnd]
+        if (!video.paused && t >= trimEnd - 0.02) {
+          video.currentTime = trimStart;
+          t = trimStart;
+        }
         // Throttle React state updates to ~30Hz (and skip when paused) to prevent iOS jank
         if (Math.abs(t - lastUiTimeRef.current) >= 0.03) {
           lastUiTimeRef.current = t;
@@ -151,27 +163,73 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
 
             const pose = findNearestPose(analysis.frames, t);
 
-            // Trailing barbell path up to current timestamp
+            // Vertical plumb line + phase-colored barbell path + sticking point diamond
             if (showBarTrail) {
+              if (analysis.summary.plumb_x !== null && analysis.summary.plumb_x !== undefined) {
+                const [px] = toPx(analysis.summary.plumb_x, 0);
+                ctx.save();
+                ctx.setLineDash([5, 5]);
+                ctx.beginPath();
+                ctx.moveTo(px, offY + drawH * 0.12);
+                ctx.lineTo(px, offY + drawH * 0.88);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+                ctx.restore();
+              }
+
               const trailFrames = analysis.frames.filter(
                 (f) =>
                   f.timestamp <= t &&
-                  f.timestamp >= Math.max(0, t - 2.2) &&
+                  f.timestamp >= Math.max(trimStart, t - 2.6) &&
                   f.bar_x !== null &&
                   f.bar_y !== null
               );
               if (trailFrames.length >= 2) {
-                ctx.beginPath();
-                trailFrames.forEach((tf, i) => {
-                  const [bx, by] = toPx(tf.bar_x as number, tf.bar_y as number);
-                  if (i === 0) ctx.moveTo(bx, by);
-                  else ctx.lineTo(bx, by);
-                });
-                ctx.strokeStyle = 'rgba(242, 204, 15, 0.72)';
-                ctx.lineWidth = 2.6;
+                ctx.lineWidth = 2.8;
                 ctx.lineJoin = 'round';
                 ctx.lineCap = 'round';
-                ctx.stroke();
+                for (let i = 1; i < trailFrames.length; i += 1) {
+                  const prev = trailFrames[i - 1];
+                  const curr = trailFrames[i];
+                  const [x0, y0] = toPx(prev.bar_x as number, prev.bar_y as number);
+                  const [x1, y1] = toPx(curr.bar_x as number, curr.bar_y as number);
+                  ctx.beginPath();
+                  ctx.moveTo(x0, y0);
+                  ctx.lineTo(x1, y1);
+                  ctx.strokeStyle =
+                    curr.phase === 'eccentric'
+                      ? 'rgba(56, 189, 248, 0.9)'
+                      : curr.phase === 'concentric'
+                        ? 'rgba(52, 211, 153, 0.94)'
+                        : 'rgba(242, 204, 15, 0.72)';
+                  ctx.stroke();
+                }
+              }
+
+              // Sticking-point diamond markers
+              for (const rep of analysis.reps) {
+                if (
+                  rep.sticking_time !== null &&
+                  rep.sticking_time !== undefined &&
+                  rep.sticking_x !== null &&
+                  rep.sticking_x !== undefined &&
+                  rep.sticking_y !== null &&
+                  rep.sticking_y !== undefined &&
+                  rep.sticking_time <= t &&
+                  rep.sticking_time >= t - 2.8
+                ) {
+                  const [sx, sy] = toPx(rep.sticking_x, rep.sticking_y);
+                  ctx.save();
+                  ctx.translate(sx, sy);
+                  ctx.rotate(Math.PI / 4);
+                  ctx.fillStyle = '#f97316';
+                  ctx.strokeStyle = '#ffffff';
+                  ctx.lineWidth = 1.4;
+                  ctx.fillRect(-4.5, -4.5, 9, 9);
+                  ctx.strokeRect(-4.5, -4.5, 9, 9);
+                  ctx.restore();
+                }
               }
             }
 
@@ -321,11 +379,15 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
               }
             }
 
-            // Optional powerlifting angle & depth HUD pill
+            // Optional powerlifting angle, torso lean & depth HUD pill
             if (pose && showAngles && (pose.knee_angle !== null || pose.hip_angle !== null)) {
               const parts: string[] = [];
               if (pose.knee_angle !== null) parts.push(`Knee ${pose.knee_angle.toFixed(0)}°`);
-              if (pose.hip_angle !== null) parts.push(`Hip ${pose.hip_angle.toFixed(0)}°`);
+              if (pose.torso_lean_deg !== null && pose.torso_lean_deg !== undefined) {
+                parts.push(`Lean ${pose.torso_lean_deg.toFixed(0)}°`);
+              } else if (pose.hip_angle !== null) {
+                parts.push(`Hip ${pose.hip_angle.toFixed(0)}°`);
+              }
               if (analysis.lift_type === 'squat' && pose.hip_below_knee) {
                 parts.push('DEPTH ✓');
               }
@@ -353,7 +415,7 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
 
     rafId = requestAnimationFrame(renderOverlay);
     return () => cancelAnimationFrame(rafId);
-  }, [analysis, showSkeleton, showBarTrail, showAngles]);
+  }, [analysis, showSkeleton, showBarTrail, showAngles, trimStart, trimEnd]);
 
   const togglePlay = () => {
     const v = videoRef.current;
@@ -377,7 +439,7 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
   const handleSeek = (t: number) => {
     const v = videoRef.current;
     if (!v) return;
-    const clamped = Math.max(0, Math.min(analysis.metadata.duration || v.duration || 0, t));
+    const clamped = Math.max(trimStart, Math.min(trimEnd, t));
     if (v.readyState >= 1) {
       v.currentTime = clamped;
     } else {
@@ -460,13 +522,13 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => handleSeek(0)}
+            onClick={() => handleSeek(trimStart)}
             title="Restart clip"
           >
             <RotateCcw size={14} />
           </button>
           <span className="timecode">
-            {currentTime.toFixed(2)}s / {analysis.metadata.duration.toFixed(2)}s
+            {Math.max(0, currentTime - trimStart).toFixed(2)}s / {clipDuration.toFixed(2)}s
           </span>
         </div>
 
@@ -485,6 +547,23 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
         </div>
       </div>
 
+      {showBarTrail && (
+        <div className="path-legend-row">
+          <span className="legend-item">
+            <i className="legend-dot ecc" /> Eccentric
+          </span>
+          <span className="legend-item">
+            <i className="legend-dot conc" /> Concentric
+          </span>
+          <span className="legend-item">
+            <i className="legend-diamond" /> Sticking Pt
+          </span>
+          <span className="legend-item">
+            <i className="legend-plumb" /> Plumb
+          </span>
+        </div>
+      )}
+
       <div className="story-headline-row">
         <h2 className="story-lift-title">{liftHeading}</h2>
         <span className="story-rep-count">
@@ -495,7 +574,8 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
       <BarHeightChart
         frames={analysis.frames}
         reps={analysis.reps}
-        duration={analysis.metadata.duration}
+        startTime={trimStart}
+        duration={clipDuration}
         currentTime={currentTime}
         onSeek={handleSeek}
       />

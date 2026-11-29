@@ -1,6 +1,18 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
-import type { AnalysisResult, JointPoint, LiftInputType, LiftType, VideoMetadata } from '../types';
-import { analyzePoseSequenceClient, type RawPoseFrame } from './clientBiomechanics';
+import type {
+  AnalysisResult,
+  ClipPrepConfig,
+  JointPoint,
+  LiftInputType,
+  LiftType,
+  VideoMetadata,
+} from '../types';
+import { BarbellSleeveTracker } from './barbellSleeveTracker';
+import {
+  analyzePoseSequenceClient,
+  type BiomechanicsOptions,
+  type RawPoseFrame,
+} from './clientBiomechanics';
 
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const POSE_MODEL_HEAVY_URL =
@@ -35,6 +47,7 @@ interface CachedClientSession {
   metadata: VideoMetadata;
   effectiveFps: number;
   rawFrames: RawPoseFrame[];
+  biomechOpts?: BiomechanicsOptions;
 }
 
 const CLIENT_SESSIONS = new Map<string, CachedClientSession>();
@@ -165,7 +178,8 @@ function waitForVideoReady(video: HTMLVideoElement): Promise<void> {
 export async function analyzeVideoOnDevice(
   file: File,
   liftInput: LiftInputType,
-  onProgress?: (pct: number, stage: string) => void
+  onProgress?: (pct: number, stage: string) => void,
+  prepConfig?: ClipPrepConfig
 ): Promise<AnalysisResult> {
   onProgress?.(4, 'Loading on-device Pose AI model...');
   const landmarker = await getOnDevicePoseLandmarker();
@@ -192,13 +206,23 @@ export async function analyzeVideoOnDevice(
   try {
     await waitForVideoReady(video);
 
-    const duration = Math.max(0.1, Number.isFinite(video.duration) ? video.duration : 0.1);
+    const fullDuration = Math.max(0.1, Number.isFinite(video.duration) ? video.duration : 0.1);
     const srcWidth = video.videoWidth || 720;
     const srcHeight = video.videoHeight || 1280;
 
-    // 15 fps (12 fps for >25s clips) keeps iPhone 4K .MOV decoding fast & memory-safe
-    const sampleFps = duration > 25 ? 12 : 15;
-    const totalSamples = Math.max(2, Math.floor(duration * sampleFps));
+    const trimStart = Math.max(
+      0,
+      Math.min(fullDuration - 0.1, prepConfig?.trimStartSec ?? 0)
+    );
+    const trimEnd = Math.max(
+      trimStart + 0.1,
+      Math.min(fullDuration, prepConfig?.trimEndSec && prepConfig.trimEndSec > trimStart ? prepConfig.trimEndSec : fullDuration)
+    );
+    const trimmedDuration = Math.max(0.1, trimEnd - trimStart);
+
+    // Higher 20fps sampling on trimmed <=16s clips for crisp sticking-point & m/s precision
+    const sampleFps = trimmedDuration <= 16 ? 20 : trimmedDuration > 28 ? 12 : 15;
+    const totalSamples = Math.max(2, Math.floor(trimmedDuration * sampleFps));
 
     // 640px max dim gives ~78% more pixel detail on elbows, hips, knees & feet than 480px
     const maxInfDim = 640;
@@ -206,23 +230,37 @@ export async function analyzeVideoOnDevice(
     const infW = Math.max(1, Math.round(srcWidth * scale));
     const infH = Math.max(1, Math.round(srcHeight * scale));
 
+    const hasSleeveAnchor = Boolean(prepConfig?.sleeveAnchor);
     const canvas = document.createElement('canvas');
     canvas.width = infW;
     canvas.height = infH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: false });
+    const ctx = canvas.getContext('2d', { willReadFrequently: hasSleeveAnchor });
     if (!ctx) {
       throw new Error('Could not initialize 2D canvas for pose tracking');
     }
+
+    const sleeveTracker = prepConfig?.sleeveAnchor
+      ? new BarbellSleeveTracker(
+          infW,
+          infH,
+          prepConfig.sleeveAnchor.x,
+          prepConfig.sleeveAnchor.y,
+          prepConfig.plateNormHeight
+        )
+      : null;
 
     const rawFrames: RawPoseFrame[] = [];
     const stepMs = Math.max(10, Math.round(1000 / sampleFps));
 
     for (let i = 0; i <= totalSamples; i += 1) {
-      const tSec = Math.min(Math.max(0, duration - 0.015), i / sampleFps);
+      const tSec = Math.min(Math.max(0, trimEnd - 0.012), trimStart + i / sampleFps);
       await seekVideoTo(video, tSec);
       ctx.drawImage(video, 0, 0, infW, infH);
 
-      // Monotonically advance global MediaPipe clock so 2nd/3rd uploads never throw timestamp errors
+      // 1. Optical sleeve template tracking (when user tapped barbell endcap)
+      const sleevePt = sleeveTracker ? sleeveTracker.processFrame(ctx, i) : null;
+
+      // 2. MediaPipe full-body pose landmarks
       globalVideoClockMs += stepMs;
       const result = landmarker.detectForVideo(canvas, globalVideoClockMs);
 
@@ -249,11 +287,16 @@ export async function analyzeVideoOnDevice(
         timestamp: Math.round(tSec * 10000) / 10000,
         detected,
         joints,
+        sleeve_x: sleevePt ? sleevePt.x : null,
+        sleeve_y: sleevePt ? sleevePt.y : null,
       });
 
       if (i % 3 === 0 || i === totalSamples) {
         const pct = Math.min(96, Math.round(((i + 1) / (totalSamples + 1)) * 86) + 10);
-        onProgress?.(pct, `Tracking barbell & joints (${pct}%)...`);
+        const label = sleeveTracker
+          ? `Tracking locked sleeve & joints (${pct}%)...`
+          : `Tracking barbell & joints (${pct}%)...`;
+        onProgress?.(pct, label);
         // Yield briefly so iOS repaints the progress bar smoothly
         await new Promise((r) => window.setTimeout(r, 0));
       }
@@ -264,7 +307,17 @@ export async function analyzeVideoOnDevice(
       height: srcHeight,
       fps: sampleFps,
       frame_count: rawFrames.length,
-      duration: Math.round(duration * 1000) / 1000,
+      duration: Math.round(fullDuration * 1000) / 1000,
+    };
+
+    const biomechOpts: BiomechanicsOptions = {
+      videoWidth: srcWidth,
+      videoHeight: srcHeight,
+      trimStartSec: Math.round(trimStart * 100) / 100,
+      trimEndSec: Math.round(trimEnd * 100) / 100,
+      sleeveLocked: hasSleeveAnchor,
+      plateNormHeight: prepConfig?.plateNormHeight ?? null,
+      plateDiameterMeters: prepConfig?.plateDiameterMeters ?? 0.45,
     };
 
     const sessionId = `device-${Date.now().toString(36)}`;
@@ -273,12 +326,14 @@ export async function analyzeVideoOnDevice(
       metadata,
       effectiveFps: sampleFps,
       rawFrames,
+      biomechOpts,
     });
 
     const { liftType, detectedLift, summary, reps, frames } = analyzePoseSequenceClient(
       rawFrames,
       sampleFps,
-      liftInput
+      liftInput,
+      biomechOpts
     );
 
     onProgress?.(100, 'Done!');
@@ -313,7 +368,8 @@ export function reclassifyClientSession(
   const { liftType, detectedLift, summary, reps, frames } = analyzePoseSequenceClient(
     cached.rawFrames,
     cached.effectiveFps,
-    newLift
+    newLift,
+    cached.biomechOpts
   );
 
   return {
@@ -541,18 +597,30 @@ export async function generateOnDeviceDemoSquat(
     duration: totalDuration,
   };
 
+  const demoOpts: BiomechanicsOptions = {
+    videoWidth: w,
+    videoHeight: h,
+    trimStartSec: 0,
+    trimEndSec: totalDuration,
+    sleeveLocked: true,
+    plateNormHeight: 0.184,
+    plateDiameterMeters: 0.45,
+  };
+
   const sessionId = 'device-demo-squat';
   CLIENT_SESSIONS.set(sessionId, {
     videoBlobUrl,
     metadata,
     effectiveFps: fps,
     rawFrames,
+    biomechOpts: demoOpts,
   });
 
   const { liftType, detectedLift, summary, reps, frames } = analyzePoseSequenceClient(
     rawFrames,
     fps,
-    'squat'
+    'squat',
+    demoOpts
   );
 
   onProgress?.(100, 'Ready!');
@@ -601,332 +669,415 @@ export async function exportStoryVideoOnDevice(
   video.src = videoSrcUrl;
   video.muted = true;
   video.playsInline = true;
-  video.crossOrigin = 'anonymous';
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
+  video.preload = 'auto';
+  video.style.position = 'fixed';
+  video.style.left = '-9999px';
+  video.style.top = '0';
+  video.style.width = '2px';
+  video.style.height = '2px';
+  video.style.opacity = '0.001';
+  video.style.pointerEvents = 'none';
+  document.body.appendChild(video);
 
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error('Could not load source clip for Story export'));
-  });
+  try {
+    await waitForVideoReady(video);
 
-  const { mimeType, ext } = pickSupportedRecorderMime();
-  const stream = canvas.captureStream(30);
-  const recorder = mimeType
-    ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 })
-    : new MediaRecorder(stream);
+    const { mimeType, ext } = pickSupportedRecorderMime();
+    const stream = canvas.captureStream(30);
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 })
+      : new MediaRecorder(stream);
 
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data.size > 0) chunks.push(e.data);
-  };
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
 
-  const duration = Math.max(0.1, video.duration || analysis.metadata.duration);
-  const liftHeading = {
-    squat: 'SQUAT',
-    bench: 'BENCH PRESS',
-    deadlift: 'DEADLIFT',
-  }[analysis.lift_type];
-  const repCount = analysis.summary.rep_count;
-  const repLabel = `${repCount} ${repCount === 1 ? 'REP' : 'REPS'}`;
-
-  const plotX0 = cx0 + 24;
-  const plotX1 = cx1 - 24;
-  const plotY0 = cy0 + 40;
-  const plotY1 = cy1 - 42;
-  const plotW = plotX1 - plotX0;
-  const plotH = plotY1 - plotY0;
-
-  const drawCompositeFrame = (tSec: number) => {
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, cw, ch);
-
-    // Rounded video card clip
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(vx0, vy0, vw, vh, 22);
-    ctx.clip();
-    ctx.fillStyle = '#141418';
-    ctx.fillRect(vx0, vy0, vw, vh);
-
-    const srcW = video.videoWidth || vw;
-    const srcH = video.videoHeight || vh;
-    const srcAspect = srcW / Math.max(1, srcH);
-    const boxAspect = vw / vh;
-    const useContain = srcAspect > 1.35;
-
-    let drawW = vw;
-    let drawH = vh;
-    let offX = vx0;
-    let offY = vy0;
-
-    if (useContain) {
-      drawW = vw;
-      drawH = vw / srcAspect;
-      offY = vy0 + (vh - drawH) / 2;
-    } else if (srcAspect > boxAspect) {
-      drawH = vh;
-      drawW = vh * srcAspect;
-      offX = vx0 + (vw - drawW) / 2;
-    } else {
-      drawW = vw;
-      drawH = vw / srcAspect;
-      offY = vy0 + (vh - drawH) / 2;
-    }
-
-    ctx.drawImage(video, offX, offY, drawW, drawH);
-
-    // Pose skeleton + bar trail inside clipped viewport
-    const toPx = (nx: number, ny: number): [number, number] => [
-      offX + nx * drawW,
-      offY + ny * drawH,
-    ];
-
-    const trailFrames = analysis.frames.filter(
-      (f) => f.timestamp <= tSec && f.timestamp >= Math.max(0, tSec - 2.2) && f.bar_x !== null
+    const fullDur = Math.max(0.1, video.duration || analysis.metadata.duration);
+    const startSec = Math.max(0, Math.min(fullDur - 0.1, analysis.summary.trim_start_sec ?? 0));
+    const endSec = Math.max(
+      startSec + 0.1,
+      Math.min(fullDur, analysis.summary.trim_end_sec ?? fullDur)
     );
-    if (trailFrames.length >= 2) {
+    const clipSpan = Math.max(0.1, endSec - startSec);
+
+    const liftHeading = {
+      squat: 'SQUAT',
+      bench: 'BENCH PRESS',
+      deadlift: 'DEADLIFT',
+    }[analysis.lift_type];
+    const repCount = analysis.summary.rep_count;
+    const repLabel = `${repCount} ${repCount === 1 ? 'REP' : 'REPS'}`;
+
+    const plotX0 = cx0 + 24;
+    const plotX1 = cx1 - 24;
+    const plotY0 = cy0 + 40;
+    const plotY1 = cy1 - 42;
+    const plotW = plotX1 - plotX0;
+    const plotH = plotY1 - plotY0;
+
+    const drawCompositeFrame = (tSec: number) => {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, cw, ch);
+
+      // Rounded video card clip
+      ctx.save();
       ctx.beginPath();
-      trailFrames.forEach((tf, idx) => {
-        const [bx, by] = toPx(tf.bar_x as number, tf.bar_y as number);
-        if (idx === 0) ctx.moveTo(bx, by);
-        else ctx.lineTo(bx, by);
-      });
-      ctx.strokeStyle = 'rgba(242, 204, 15, 0.65)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    }
+      ctx.roundRect(vx0, vy0, vw, vh, 22);
+      ctx.clip();
+      ctx.fillStyle = '#141418';
+      ctx.fillRect(vx0, vy0, vw, vh);
 
-    // Nearest pose
-    let pose = analysis.frames[0];
-    for (const fp of analysis.frames) {
-      if (Math.abs(fp.timestamp - tSec) < Math.abs((pose?.timestamp ?? 0) - tSec)) {
-        pose = fp;
+      const srcW = video.videoWidth || vw;
+      const srcH = video.videoHeight || vh;
+      const srcAspect = srcW / Math.max(1, srcH);
+      const boxAspect = vw / vh;
+
+      let drawW = vw;
+      let drawH = vh;
+      let offX = vx0;
+      let offY = vy0;
+
+      if (srcAspect > boxAspect) {
+        drawW = vw;
+        drawH = vw / srcAspect;
+        offY = vy0 + (vh - drawH) / 2;
+      } else {
+        drawH = vh;
+        drawW = vh * srcAspect;
+        offX = vx0 + (vw - drawW) / 2;
       }
-    }
 
-    if (pose && pose.detected) {
-      const dom = analysis.summary.dominant_side;
-      const opp = dom === 'left' ? 'right' : 'left';
-      const joints = pose.joints;
+      ctx.drawImage(video, offX, offY, drawW, drawH);
 
-      const drawSeg = (a: string, b: string, color: string, width: number, minVis: number) => {
-        const ja = joints[a];
-        const jb = joints[b];
-        if (ja && jb && ja.visibility >= minVis && jb.visibility >= minVis) {
-          const [ax, ay] = toPx(ja.x, ja.y);
-          const [bx, by] = toPx(jb.x, jb.y);
+      const toPx = (nx: number, ny: number): [number, number] => [
+        offX + nx * drawW,
+        offY + ny * drawH,
+      ];
+
+      // Dashed vertical plumb line reference
+      if (analysis.summary.plumb_x !== null && analysis.summary.plumb_x !== undefined) {
+        const [px] = toPx(analysis.summary.plumb_x, 0);
+        ctx.save();
+        ctx.setLineDash([7, 7]);
+        ctx.beginPath();
+        ctx.moveTo(px, offY + drawH * 0.12);
+        ctx.lineTo(px, offY + drawH * 0.88);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Phase-colored trailing barbell path (Blue = Eccentric, Emerald/Gold = Concentric)
+      const trailFrames = analysis.frames.filter(
+        (f) => f.timestamp <= tSec && f.timestamp >= Math.max(startSec, tSec - 2.6) && f.bar_x !== null
+      );
+      if (trailFrames.length >= 2) {
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < trailFrames.length; i += 1) {
+          const prev = trailFrames[i - 1];
+          const curr = trailFrames[i];
+          const [x0, y0] = toPx(prev.bar_x as number, prev.bar_y as number);
+          const [x1, y1] = toPx(curr.bar_x as number, curr.bar_y as number);
           ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(bx, by);
-          ctx.strokeStyle = color;
-          ctx.lineWidth = width;
-          ctx.lineCap = 'round';
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.strokeStyle =
+            curr.phase === 'eccentric'
+              ? 'rgba(56, 189, 248, 0.9)'
+              : curr.phase === 'concentric'
+                ? 'rgba(52, 211, 153, 0.94)'
+                : 'rgba(242, 204, 15, 0.72)';
           ctx.stroke();
         }
-      };
+      }
 
-      const farSegs: [string, string][] = [
-        [`${opp}_shoulder`, `${opp}_elbow`],
-        [`${opp}_elbow`, `${opp}_wrist`],
-        [`${opp}_hip`, `${opp}_shoulder`],
-        [`${opp}_hip`, `${opp}_knee`],
-        [`${opp}_knee`, `${opp}_ankle`],
-        [`${opp}_ankle`, `${opp}_heel`],
-        [`${opp}_heel`, `${opp}_foot_index`],
-        [`${opp}_ankle`, `${opp}_foot_index`],
-      ];
-      for (const [a, b] of farSegs) drawSeg(a, b, 'rgba(56, 189, 248, 0.45)', 2.4, 0.45);
+      // Sticking-point diamond markers on recent trail
+      for (const rep of analysis.reps) {
+        if (
+          rep.sticking_time !== null &&
+          rep.sticking_time !== undefined &&
+          rep.sticking_x !== null &&
+          rep.sticking_x !== undefined &&
+          rep.sticking_y !== null &&
+          rep.sticking_y !== undefined &&
+          rep.sticking_time <= tSec &&
+          rep.sticking_time >= tSec - 2.6
+        ) {
+          const [sx, sy] = toPx(rep.sticking_x, rep.sticking_y);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = '#f97316';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.fillRect(-5.5, -5.5, 11, 11);
+          ctx.strokeRect(-5.5, -5.5, 11, 11);
+          ctx.restore();
+        }
+      }
 
-      const nearSegs: [string, string][] = [
-        ['left_shoulder', 'right_shoulder'],
-        ['left_hip', 'right_hip'],
-        [`${dom}_hip`, `${dom}_shoulder`],
-        [`${dom}_shoulder`, `${dom}_elbow`],
-        [`${dom}_elbow`, `${dom}_wrist`],
-        [`${dom}_hip`, `${dom}_knee`],
-        [`${dom}_knee`, `${dom}_ankle`],
-        [`${dom}_ankle`, `${dom}_heel`],
-        [`${dom}_heel`, `${dom}_foot_index`],
-        [`${dom}_ankle`, `${dom}_foot_index`],
-      ];
-      for (const [a, b] of nearSegs) drawSeg(a, b, 'rgba(29, 155, 240, 0.96)', 3.2, 0.35);
+      // Nearest pose
+      let pose = analysis.frames[0];
+      for (const fp of analysis.frames) {
+        if (Math.abs(fp.timestamp - tSec) < Math.abs((pose?.timestamp ?? 0) - tSec)) {
+          pose = fp;
+        }
+      }
 
-      const headPt =
-        joints[`${dom}_ear`] && joints[`${dom}_ear`].visibility >= 0.4
-          ? joints[`${dom}_ear`]
-          : joints.nose && joints.nose.visibility >= 0.4
-            ? joints.nose
-            : null;
-      const lSh = joints.left_shoulder;
-      const rSh = joints.right_shoulder;
-      const domSh = joints[`${dom}_shoulder`];
-      if (headPt) {
-        const neckBase =
-          lSh && rSh && lSh.visibility >= 0.35 && rSh.visibility >= 0.35
-            ? { x: 0.5 * (lSh.x + rSh.x), y: 0.5 * (lSh.y + rSh.y) }
-            : domSh && domSh.visibility >= 0.35
-              ? { x: domSh.x, y: domSh.y }
+      if (pose && pose.detected) {
+        const dom = analysis.summary.dominant_side;
+        const opp = dom === 'left' ? 'right' : 'left';
+        const joints = pose.joints;
+
+        const drawSeg = (a: string, b: string, color: string, width: number, minVis: number) => {
+          const ja = joints[a];
+          const jb = joints[b];
+          if (ja && jb && ja.visibility >= minVis && jb.visibility >= minVis) {
+            const [ax, ay] = toPx(ja.x, ja.y);
+            const [bx, by] = toPx(jb.x, jb.y);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+        };
+
+        const farSegs: [string, string][] = [
+          [`${opp}_shoulder`, `${opp}_elbow`],
+          [`${opp}_elbow`, `${opp}_wrist`],
+          [`${opp}_hip`, `${opp}_shoulder`],
+          [`${opp}_hip`, `${opp}_knee`],
+          [`${opp}_knee`, `${opp}_ankle`],
+          [`${opp}_ankle`, `${opp}_heel`],
+          [`${opp}_heel`, `${opp}_foot_index`],
+          [`${opp}_ankle`, `${opp}_foot_index`],
+        ];
+        for (const [a, b] of farSegs) drawSeg(a, b, 'rgba(56, 189, 248, 0.45)', 2.4, 0.45);
+
+        const nearSegs: [string, string][] = [
+          ['left_shoulder', 'right_shoulder'],
+          ['left_hip', 'right_hip'],
+          [`${dom}_hip`, `${dom}_shoulder`],
+          [`${dom}_shoulder`, `${dom}_elbow`],
+          [`${dom}_elbow`, `${dom}_wrist`],
+          [`${dom}_hip`, `${dom}_knee`],
+          [`${dom}_knee`, `${dom}_ankle`],
+          [`${dom}_ankle`, `${dom}_heel`],
+          [`${dom}_heel`, `${dom}_foot_index`],
+          [`${dom}_ankle`, `${dom}_foot_index`],
+        ];
+        for (const [a, b] of nearSegs) drawSeg(a, b, 'rgba(29, 155, 240, 0.96)', 3.2, 0.35);
+
+        const headPt =
+          joints[`${dom}_ear`] && joints[`${dom}_ear`].visibility >= 0.4
+            ? joints[`${dom}_ear`]
+            : joints.nose && joints.nose.visibility >= 0.4
+              ? joints.nose
               : null;
-        if (neckBase) {
-          const [nx, ny] = toPx(neckBase.x, neckBase.y);
-          const [hx, hy] = toPx(headPt.x, headPt.y);
-          ctx.beginPath();
-          ctx.moveTo(nx, ny);
-          ctx.lineTo(hx, hy);
-          ctx.strokeStyle = 'rgba(29, 155, 240, 0.96)';
-          ctx.lineWidth = 2.8;
-          ctx.stroke();
+        const lSh = joints.left_shoulder;
+        const rSh = joints.right_shoulder;
+        const domSh = joints[`${dom}_shoulder`];
+        if (headPt) {
+          const neckBase =
+            lSh && rSh && lSh.visibility >= 0.35 && rSh.visibility >= 0.35
+              ? { x: 0.5 * (lSh.x + rSh.x), y: 0.5 * (lSh.y + rSh.y) }
+              : domSh && domSh.visibility >= 0.35
+                ? { x: domSh.x, y: domSh.y }
+                : null;
+          if (neckBase) {
+            const [nx, ny] = toPx(neckBase.x, neckBase.y);
+            const [hx, hy] = toPx(headPt.x, headPt.y);
+            ctx.beginPath();
+            ctx.moveTo(nx, ny);
+            ctx.lineTo(hx, hy);
+            ctx.strokeStyle = 'rgba(29, 155, 240, 0.96)';
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
 
-          ctx.beginPath();
-          ctx.arc(hx, hy, 10, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-          ctx.lineWidth = 2;
-          ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(hx, hy, 10, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
         }
-      }
 
-      const nodes = [
-        `${dom}_shoulder`,
-        `${dom}_elbow`,
-        `${dom}_wrist`,
-        `${dom}_hip`,
-        `${dom}_knee`,
-        `${dom}_ankle`,
-        `${dom}_heel`,
-        `${dom}_foot_index`,
-        `${opp}_knee`,
-        `${opp}_ankle`,
-      ];
-      for (const name of nodes) {
-        const j = joints[name];
-        if (j && j.visibility >= 0.35) {
-          const [jx, jy] = toPx(j.x, j.y);
+        const nodes = [
+          `${dom}_shoulder`,
+          `${dom}_elbow`,
+          `${dom}_wrist`,
+          `${dom}_hip`,
+          `${dom}_knee`,
+          `${dom}_ankle`,
+          `${dom}_heel`,
+          `${dom}_foot_index`,
+          `${opp}_knee`,
+          `${opp}_ankle`,
+        ];
+        for (const name of nodes) {
+          const j = joints[name];
+          if (j && j.visibility >= 0.35) {
+            const [jx, jy] = toPx(j.x, j.y);
+            ctx.beginPath();
+            ctx.arc(jx, jy, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+          }
+        }
+
+        if (pose.bar_x !== null && pose.bar_y !== null) {
+          const [bx, by] = toPx(pose.bar_x, pose.bar_y);
           ctx.beginPath();
-          ctx.arc(jx, jy, 5, 0, Math.PI * 2);
-          ctx.fillStyle = '#ffffff';
+          ctx.arc(bx, by, 14, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(18, 18, 24, 0.6)';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(bx, by, 6, 0, Math.PI * 2);
+          ctx.fillStyle = '#f2cc0f';
           ctx.fill();
         }
       }
+      ctx.restore();
 
-      if (pose.bar_x !== null && pose.bar_y !== null) {
-        const [bx, by] = toPx(pose.bar_x, pose.bar_y);
-        ctx.beginPath();
-        ctx.arc(bx, by, 14, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(18, 18, 24, 0.6)';
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(bx, by, 6, 0, Math.PI * 2);
-        ctx.fillStyle = '#f2cc0f';
-        ctx.fill();
-      }
-    }
-    ctx.restore();
+      // Lift Title & Rep Count Header
+      ctx.font = '800 48px "Barlow Condensed", Inter, sans-serif';
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(liftHeading, cx0 + 2, cy0 - 20);
 
-    // Lift Title & Rep Count Header
-    ctx.font = '800 48px "Barlow Condensed", Inter, sans-serif';
-    ctx.textBaseline = 'alphabetic';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(liftHeading, cx0 + 2, cy0 - 20);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#1d9bf0';
+      ctx.fillText(repLabel, cx1 - 2, cy0 - 20);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#1d9bf0';
-    ctx.fillText(repLabel, cx1 - 2, cy0 - 20);
-
-    // Telemetry Chart Card
-    ctx.fillStyle = '#161618';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.roundRect(cx0, cy0, cx1 - cx0, cy1 - cy0, 16);
-    ctx.fill();
-    ctx.stroke();
-
-    const timeToX = (t: number) => plotX0 + Math.max(0, Math.min(1, t / duration)) * plotW;
-    const heightToY = (v: number) => plotY1 - Math.max(0, Math.min(1, v)) * plotH;
-
-    // Concentric phase bands
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const rep of analysis.reps) {
-      const rx0 = timeToX(rep.concentric_start_time);
-      const rx1 = Math.max(rx0 + 4, timeToX(rep.end_time));
-      const midX = 0.5 * (rx0 + rx1);
-
-      ctx.fillStyle = 'rgba(29, 155, 240, 0.22)';
-      ctx.fillRect(rx0, plotY0, rx1 - rx0, plotH);
-
-      ctx.font = '700 18px Inter, sans-serif';
-      ctx.fillStyle = '#e5e5ea';
-      ctx.fillText(String(rep.rep_number), midX, cy0 + 21);
-
-      ctx.font = '700 17px Inter, sans-serif';
-      ctx.fillStyle =
-        rep.is_slowest && analysis.reps.length > 1 ? '#f2cc0f' : '#e5e5ea';
-      ctx.fillText(`${rep.concentric_duration.toFixed(1)}s`, midX, plotY1 + 20);
-    }
-
-    // Bar-height curve
-    const valid = analysis.frames.filter((f) => f.bar_height !== null);
-    if (valid.length >= 2) {
+      // Telemetry Chart Card
+      ctx.fillStyle = '#161618';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      valid.forEach((f, i) => {
-        const px = timeToX(f.timestamp);
-        const py = heightToY(f.bar_height as number);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 3.2;
-      ctx.lineJoin = 'round';
+      ctx.roundRect(cx0, cy0, cx1 - cx0, cy1 - cy0, 16);
+      ctx.fill();
       ctx.stroke();
-    }
 
-    // White playhead cursor
-    const curX = timeToX(tSec);
-    ctx.beginPath();
-    ctx.moveTo(curX, plotY0 - 14);
-    ctx.lineTo(curX, plotY1 + 8);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
+      const timeToX = (t: number) =>
+        plotX0 + Math.max(0, Math.min(1, (t - startSec) / clipSpan)) * plotW;
+      const heightToY = (v: number) => plotY1 - Math.max(0, Math.min(1, v)) * plotH;
 
-    // Footer captions
-    ctx.font = '700 14px Inter, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#8e8e93';
-    ctx.fillText('BAR HEIGHT', cx0 + 4, cy1 + 24);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#1d9bf0';
-    ctx.fillText('REP TIME · SECONDS', cx1 - 4, cy1 + 24);
-  };
+      // Concentric phase bands
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const rep of analysis.reps) {
+        const rx0 = timeToX(rep.concentric_start_time);
+        const rx1 = Math.max(rx0 + 4, timeToX(rep.end_time));
+        const midX = 0.5 * (rx0 + rx1);
 
-  video.currentTime = 0;
-  recorder.start();
-  await video.play();
+        ctx.fillStyle = 'rgba(29, 155, 240, 0.22)';
+        ctx.fillRect(rx0, plotY0, rx1 - rx0, plotH);
 
-  await new Promise<void>((resolve) => {
-    const tick = () => {
-      if (video.paused || video.ended) {
-        drawCompositeFrame(duration);
-        resolve();
-        return;
+        ctx.font = '700 18px Inter, sans-serif';
+        ctx.fillStyle = '#e5e5ea';
+        ctx.fillText(String(rep.rep_number), midX, cy0 + 21);
+
+        ctx.font = '700 16px Inter, sans-serif';
+        ctx.fillStyle =
+          rep.is_slowest && analysis.reps.length > 1 ? '#f2cc0f' : '#e5e5ea';
+        const metricLabel =
+          rep.mean_velocity_ms !== null && rep.mean_velocity_ms !== undefined
+            ? `${rep.mean_velocity_ms.toFixed(2)}m/s`
+            : `${rep.concentric_duration.toFixed(1)}s`;
+        ctx.fillText(metricLabel, midX, plotY1 + 20);
       }
-      const t = video.currentTime;
-      drawCompositeFrame(t);
-      onProgress?.(Math.min(98, Math.round((t / duration) * 100)));
+
+      // Bar-height curve
+      const valid = analysis.frames.filter((f) => f.bar_height !== null);
+      if (valid.length >= 2) {
+        ctx.beginPath();
+        valid.forEach((f, i) => {
+          const px = timeToX(f.timestamp);
+          const py = heightToY(f.bar_height as number);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3.2;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+
+      // White playhead cursor
+      const curX = timeToX(tSec);
+      ctx.beginPath();
+      ctx.moveTo(curX, plotY0 - 14);
+      ctx.lineTo(curX, plotY1 + 8);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Footer captions
+      ctx.font = '700 14px Inter, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#8e8e93';
+      ctx.fillText(
+        analysis.summary.tracking_mode === 'sleeve_locked'
+          ? 'BAR HEIGHT · SLEEVE LOCKED'
+          : 'BAR HEIGHT',
+        cx0 + 4,
+        cy1 + 24
+      );
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#1d9bf0';
+      ctx.fillText(
+        analysis.summary.avg_velocity_ms !== null && analysis.summary.avg_velocity_ms !== undefined
+          ? 'MEAN VELOCITY · M/S'
+          : 'REP TIME · SECONDS',
+        cx1 - 4,
+        cy1 + 24
+      );
+    };
+
+    await seekVideoTo(video, startSec);
+    recorder.start();
+    await video.play();
+
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        if (video.paused || video.ended || video.currentTime >= endSec) {
+          video.pause();
+          drawCompositeFrame(endSec);
+          resolve();
+          return;
+        }
+        const t = video.currentTime;
+        drawCompositeFrame(t);
+        onProgress?.(Math.min(98, Math.round(((t - startSec) / clipSpan) * 100)));
+        requestAnimationFrame(tick);
+      };
+      video.onended = () => resolve();
       requestAnimationFrame(tick);
-    };
-    video.onended = () => resolve();
-    requestAnimationFrame(tick);
-  });
+    });
 
-  const blob = await new Promise<Blob>((resolve) => {
-    recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: mimeType || 'video/mp4' }));
-    };
-    recorder.stop();
-  });
+    const blob = await new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        resolve(new Blob(chunks, { type: mimeType || 'video/mp4' }));
+      };
+      recorder.stop();
+    });
 
-  const filename = `lift_better_${analysis.lift_type}_${repCount}reps.${ext}`;
-  return { blob, filename };
+    const filename = `lift_better_${analysis.lift_type}_${repCount}reps.${ext}`;
+    return { blob, filename };
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+  }
 }

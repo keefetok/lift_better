@@ -1,4 +1,5 @@
 import type {
+  BarPhase,
   FramePose,
   JointPoint,
   LiftSummary,
@@ -11,6 +12,18 @@ export interface RawPoseFrame {
   timestamp: number;
   detected: boolean;
   joints: Record<string, JointPoint>;
+  sleeve_x?: number | null;
+  sleeve_y?: number | null;
+}
+
+export interface BiomechanicsOptions {
+  videoWidth?: number;
+  videoHeight?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  sleeveLocked?: boolean;
+  plateNormHeight?: number | null;
+  plateDiameterMeters?: number;
 }
 
 function calculateAngle(
@@ -162,10 +175,10 @@ function interpolateMissing(values: (number | null)[]): number[] {
   return out;
 }
 
-function smoothSignal(signal: number[], fps: number): number[] {
+function smoothSignal(signal: number[], fps: number, radiusScale = 0.12): number[] {
   const n = signal.length;
   if (n < 5) return [...signal];
-  const radius = Math.max(2, Math.round(fps * 0.12));
+  const radius = Math.max(1, Math.round(fps * radiusScale));
   // Two-pass Gaussian-like triangular kernel for clean zero-phase smoothing
   const pass = (arr: number[]) => {
     const res = new Array<number>(n);
@@ -337,7 +350,8 @@ function smoothJointTrajectories(rawFrames: RawPoseFrame[], fps: number): RawPos
 export function analyzePoseSequenceClient(
   rawFramesInput: RawPoseFrame[],
   fps: number,
-  requestedLift: 'auto' | LiftType = 'auto'
+  requestedLift: 'auto' | LiftType = 'auto',
+  opts?: BiomechanicsOptions
 ): {
   liftType: LiftType;
   detectedLift: LiftType;
@@ -350,16 +364,49 @@ export function analyzePoseSequenceClient(
   const detectedLift = classifyLiftType(rawFrames, dominantSide);
   const liftType: LiftType = requestedLift === 'auto' ? detectedLift : requestedLift;
 
+  const useSleeve = Boolean(
+    opts?.sleeveLocked && rawFrames.some((f) => f.sleeve_x !== null && f.sleeve_x !== undefined)
+  );
+
+  const metersPerNormY =
+    opts?.plateNormHeight &&
+    opts.plateNormHeight > 0.02 &&
+    (opts.plateDiameterMeters ?? 0) > 0
+      ? (opts.plateDiameterMeters as number) / opts.plateNormHeight
+      : null;
+  const aspect = (opts?.videoWidth || 720) / Math.max(1, opts?.videoHeight || 1280);
+  const metersPerNormX = metersPerNormY !== null ? metersPerNormY * aspect : null;
+
   const rawBarX: (number | null)[] = [];
   const rawBarY: (number | null)[] = [];
+  const barSources: Array<'sleeve' | 'pose'> = [];
   const kneeAngles: (number | null)[] = [];
   const hipAngles: (number | null)[] = [];
+  const torsoLeans: (number | null)[] = [];
   const hipBelowKneeFlags: (boolean | null)[] = [];
 
   for (const rf of rawFrames) {
-    const anchor = computeBarAnchor(rf.joints, liftType, dominantSide);
-    rawBarX.push(anchor ? anchor[0] : null);
-    rawBarY.push(anchor ? anchor[1] : null);
+    if (
+      useSleeve &&
+      rf.sleeve_x !== null &&
+      rf.sleeve_x !== undefined &&
+      rf.sleeve_y !== null &&
+      rf.sleeve_y !== undefined
+    ) {
+      rawBarX.push(rf.sleeve_x);
+      rawBarY.push(rf.sleeve_y);
+      barSources.push('sleeve');
+    } else if (useSleeve) {
+      // Leave short sleeve occlusions null so interpolateMissing bridges the exact sleeve path
+      rawBarX.push(null);
+      rawBarY.push(null);
+      barSources.push('sleeve');
+    } else {
+      const anchor = computeBarAnchor(rf.joints, liftType, dominantSide);
+      rawBarX.push(anchor ? anchor[0] : null);
+      rawBarY.push(anchor ? anchor[1] : null);
+      barSources.push('pose');
+    }
 
     const sh = rf.joints[`${dominantSide}_shoulder`];
     const hip = rf.joints[`${dominantSide}_hip`];
@@ -368,6 +415,7 @@ export function analyzePoseSequenceClient(
 
     let kAng: number | null = null;
     let hAng: number | null = null;
+    let tLean: number | null = null;
     let belowParallel: boolean | null = null;
 
     if (hip && knee && ankle && Math.min(hip.visibility, knee.visibility, ankle.visibility) >= 0.3) {
@@ -377,14 +425,22 @@ export function analyzePoseSequenceClient(
     if (sh && hip && knee && Math.min(sh.visibility, hip.visibility, knee.visibility) >= 0.3) {
       hAng = calculateAngle([sh.x, sh.y], [hip.x, hip.y], [knee.x, knee.y]);
     }
+    if (sh && hip && Math.min(sh.visibility, hip.visibility) >= 0.35) {
+      const dx = Math.abs(sh.x - hip.x);
+      const dy = Math.max(1e-4, hip.y - sh.y);
+      tLean = Math.round(((Math.atan2(dx, dy) * 180) / Math.PI) * 10) / 10;
+    }
 
     kneeAngles.push(kAng);
     hipAngles.push(hAng);
+    torsoLeans.push(tLean);
     hipBelowKneeFlags.push(belowParallel);
   }
 
-  const smoothX = smoothSignal(interpolateMissing(rawBarX), fps);
-  const smoothY = smoothSignal(interpolateMissing(rawBarY), fps);
+  // Sleeve optical tracking is already sub-pixel clean, so use a tighter smoothing kernel
+  const smoothScale = useSleeve ? 0.065 : 0.12;
+  const smoothX = smoothSignal(interpolateMissing(rawBarX), fps, smoothScale);
+  const smoothY = smoothSignal(interpolateMissing(rawBarY), fps, smoothScale);
 
   const rawHeight = smoothY.map((y) => 1 - y);
   const hMin = percentile(rawHeight, 2);
@@ -397,6 +453,68 @@ export function analyzePoseSequenceClient(
 
   const timestamps = rawFrames.map((f) => f.timestamp);
   const n = normHeight.length;
+
+  // Instantaneous upward bar velocity in normalized-Y / sec
+  const velNorm = new Array<number>(n).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(n - 1, i + 1);
+    const dt = Math.max(0.02, timestamps[i1] - timestamps[i0]);
+    velNorm[i] = (rawHeight[i1] - rawHeight[i0]) / dt;
+  }
+
+  const phases: BarPhase[] = new Array<BarPhase>(n).fill('setup');
+  let plumbX: number | null = smoothX.length ? median(smoothX.slice(0, Math.min(8, n))) : null;
+
+  const findStickingPoint = (
+    cStart: number,
+    cEnd: number,
+    concDur: number
+  ): {
+    time: number | null;
+    x: number | null;
+    y: number | null;
+    heightPct: number | null;
+    peakVelNorm: number;
+  } => {
+    const h0 = rawHeight[cStart];
+    const h1 = rawHeight[cEnd];
+    const hSpan = Math.max(1e-4, h1 - h0);
+    let peakVelNorm = 0;
+    for (let i = cStart; i <= cEnd; i += 1) {
+      if (velNorm[i] > peakVelNorm) peakVelNorm = velNorm[i];
+    }
+
+    if (cEnd - cStart < 4 || concDur < 0.65) {
+      return { time: null, x: null, y: null, heightPct: null, peakVelNorm };
+    }
+
+    let minVel = Infinity;
+    let minIdx = -1;
+    for (let i = cStart + 1; i <= cEnd - 1; i += 1) {
+      const prog = (rawHeight[i] - h0) / hSpan;
+      if (prog >= 0.18 && prog <= 0.82) {
+        if (velNorm[i] < minVel) {
+          minVel = velNorm[i];
+          minIdx = i;
+        }
+      }
+    }
+
+    if (minIdx >= 0 && (minVel <= 0.75 * peakVelNorm || concDur >= 1.25)) {
+      const pct = Math.round(Math.max(15, Math.min(85, ((rawHeight[minIdx] - h0) / hSpan) * 100)));
+      return {
+        time: Math.round(timestamps[minIdx] * 1000) / 1000,
+        x: Math.round(smoothX[minIdx] * 100000) / 100000,
+        y: Math.round(smoothY[minIdx] * 100000) / 100000,
+        heightPct: pct,
+        peakVelNorm,
+      };
+    }
+
+    return { time: null, x: null, y: null, heightPct: null, peakVelNorm };
+  };
+
   const minRepFrames = Math.max(5, Math.round(fps * 0.75));
   const totalRom = percentile(rawHeight, 96) - percentile(rawHeight, 4);
   const reps: RepMetric[] = [];
@@ -446,6 +564,12 @@ export function analyzePoseSequenceClient(
           }
         }
 
+        // Tag phases for color-coded bar trail
+        for (let i = eccStartIdx; i <= vIdx; i += 1) phases[i] = 'eccentric';
+        for (let i = vIdx; i <= concStartIdx; i += 1) phases[i] = 'bottom';
+        for (let i = concStartIdx; i <= lockoutIdx; i += 1) phases[i] = 'concentric';
+        if (reps.length === 0) plumbX = smoothX[eccStartIdx];
+
         const tStart = timestamps[eccStartIdx];
         const tBottom = timestamps[vIdx];
         const tConcStart = timestamps[concStartIdx];
@@ -472,6 +596,79 @@ export function analyzePoseSequenceClient(
           if (flags.length) depthOk = flags.some(Boolean);
         }
 
+        // Velocity (m/s), horizontal drift (cm), sticking point & form cues
+        const stick = findStickingPoint(concStartIdx, lockoutIdx, concDur);
+        const meanVelMs =
+          metersPerNormY !== null
+            ? Math.round(((repRom * metersPerNormY) / concDur) * 100) / 100
+            : null;
+        const peakVelMs =
+          metersPerNormY !== null
+            ? Math.round(stick.peakVelNorm * metersPerNormY * 100) / 100
+            : null;
+
+        const refX = smoothX[eccStartIdx];
+        let maxHorizNorm = 0;
+        for (let i = eccStartIdx; i <= lockoutIdx; i += 1) {
+          maxHorizNorm = Math.max(maxHorizNorm, Math.abs(smoothX[i] - refX));
+        }
+        const barDriftCm =
+          metersPerNormX !== null ? Math.round(maxHorizNorm * metersPerNormX * 1000) / 10 : null;
+
+        const repLeans = torsoLeans
+          .slice(eccStartIdx, lockoutIdx + 1)
+          .filter((l): l is number => l !== null);
+        const maxTorsoLean = repLeans.length ? Math.round(Math.max(...repLeans)) : null;
+
+        let hipShootDeg: number | null = null;
+        let formCue: string | null = null;
+        let formCueTone: 'good' | 'warn' | 'neutral' = 'good';
+
+        if (liftType === 'squat') {
+          const bottomWindow = torsoLeans
+            .slice(Math.max(0, vIdx - 1), Math.min(n, vIdx + 2))
+            .filter((l): l is number => l !== null);
+          const earlyEnd = Math.min(
+            lockoutIdx,
+            concStartIdx + Math.max(2, Math.round(0.55 * (lockoutIdx - concStartIdx)))
+          );
+          const ascentLeans = torsoLeans
+            .slice(concStartIdx, earlyEnd + 1)
+            .filter((l): l is number => l !== null);
+          if (bottomWindow.length && ascentLeans.length) {
+            const botLean = median(bottomWindow);
+            const peakAscentLean = Math.max(...ascentLeans);
+            hipShootDeg = Math.max(0, Math.round(peakAscentLean - botLean));
+          }
+
+          if (hipShootDeg !== null && hipShootDeg >= 9) {
+            formCue = `Hip shoot +${hipShootDeg}° · chest up`;
+            formCueTone = 'warn';
+          } else if (depthOk === false) {
+            formCue = 'High depth · sink 2–3cm';
+            formCueTone = 'warn';
+          } else if (stick.heightPct !== null && concDur >= 1.35) {
+            formCue = `Sticking @ ${stick.heightPct}% ascent`;
+            formCueTone = 'warn';
+          } else {
+            formCue = maxTorsoLean !== null ? `Clean drive · ${maxTorsoLean}° lean` : 'Clean drive ✓';
+            formCueTone = 'good';
+          }
+        } else {
+          // Bench press cues
+          const pressHorizSpan = Math.abs(smoothX[lockoutIdx] - smoothX[vIdx]);
+          if (stick.heightPct !== null && concDur >= 1.35) {
+            formCue = `Sticking @ ${stick.heightPct}% press`;
+            formCueTone = 'warn';
+          } else if (pressHorizSpan < 0.008) {
+            formCue = 'Vertical path · press back off chest';
+            formCueTone = 'neutral';
+          } else {
+            formCue = 'Clean J-curve press ✓';
+            formCueTone = 'good';
+          }
+        }
+
         reps.push({
           rep_number: reps.length + 1,
           start_time: Math.round(tStart * 1000) / 1000,
@@ -486,6 +683,17 @@ export function analyzePoseSequenceClient(
           depth_passed: depthOk,
           is_slowest: false,
           is_fastest: false,
+          mean_velocity_ms: meanVelMs,
+          peak_velocity_ms: peakVelMs,
+          bar_drift_cm: barDriftCm,
+          sticking_time: stick.time,
+          sticking_x: stick.x,
+          sticking_y: stick.y,
+          sticking_height_pct: stick.heightPct,
+          max_torso_lean_deg: maxTorsoLean,
+          hip_shoot_deg: hipShootDeg,
+          form_cue: formCue,
+          form_cue_tone: formCueTone,
         });
       });
     } else {
@@ -533,6 +741,10 @@ export function analyzePoseSequenceClient(
           }
         }
 
+        for (let i = concStartIdx; i <= lockoutIdx; i += 1) phases[i] = 'concentric';
+        for (let i = lockoutIdx + 1; i <= repEndIdx; i += 1) phases[i] = 'eccentric';
+        if (reps.length === 0) plumbX = smoothX[concStartIdx];
+
         const tConcStart = timestamps[concStartIdx];
         const tLockout = timestamps[lockoutIdx];
         const tRepEnd = timestamps[repEndIdx];
@@ -544,6 +756,52 @@ export function analyzePoseSequenceClient(
           0.01,
           Math.round((rawHeight[lockoutIdx] - rawHeight[concStartIdx]) * 10000) / 10000
         );
+
+        const stick = findStickingPoint(concStartIdx, lockoutIdx, concDur);
+        const meanVelMs =
+          metersPerNormY !== null
+            ? Math.round(((repRom * metersPerNormY) / concDur) * 100) / 100
+            : null;
+        const peakVelMs =
+          metersPerNormY !== null
+            ? Math.round(stick.peakVelNorm * metersPerNormY * 100) / 100
+            : null;
+
+        const refX = smoothX[concStartIdx];
+        let maxHorizNorm = 0;
+        for (let i = concStartIdx; i <= lockoutIdx; i += 1) {
+          maxHorizNorm = Math.max(maxHorizNorm, Math.abs(smoothX[i] - refX));
+        }
+        const barDriftCm =
+          metersPerNormX !== null ? Math.round(maxHorizNorm * metersPerNormX * 1000) / 10 : null;
+
+        const repLeans = torsoLeans
+          .slice(concStartIdx, lockoutIdx + 1)
+          .filter((l): l is number => l !== null);
+        const maxTorsoLean = repLeans.length ? Math.round(Math.max(...repLeans)) : null;
+
+        const startLean = torsoLeans[concStartIdx];
+        const earlyPullEnd = Math.min(
+          lockoutIdx,
+          concStartIdx + Math.max(2, Math.round(0.42 * (lockoutIdx - concStartIdx)))
+        );
+        const earlyPullLeans = torsoLeans
+          .slice(concStartIdx, earlyPullEnd + 1)
+          .filter((l): l is number => l !== null);
+        const hipShootDeg =
+          startLean !== null && earlyPullLeans.length
+            ? Math.max(0, Math.round(Math.max(...earlyPullLeans) - startLean))
+            : null;
+
+        let formCue = 'Solid wedge off floor ✓';
+        let formCueTone: 'good' | 'warn' | 'neutral' = 'good';
+        if (hipShootDeg !== null && hipShootDeg >= 8) {
+          formCue = `Hips rose early +${hipShootDeg}°`;
+          formCueTone = 'warn';
+        } else if (stick.heightPct !== null && concDur >= 1.4) {
+          formCue = `Lockout grind @ ${stick.heightPct}%`;
+          formCueTone = 'warn';
+        }
 
         reps.push({
           rep_number: reps.length + 1,
@@ -559,6 +817,17 @@ export function analyzePoseSequenceClient(
           depth_passed: null,
           is_slowest: false,
           is_fastest: false,
+          mean_velocity_ms: meanVelMs,
+          peak_velocity_ms: peakVelMs,
+          bar_drift_cm: barDriftCm,
+          sticking_time: stick.time,
+          sticking_x: stick.x,
+          sticking_y: stick.y,
+          sticking_height_pct: stick.heightPct,
+          max_torso_lean_deg: maxTorsoLean,
+          hip_shoot_deg: hipShootDeg,
+          form_cue: formCue,
+          form_cue_tone: formCueTone,
         });
       });
     }
@@ -585,8 +854,18 @@ export function analyzePoseSequenceClient(
     knee_angle: kneeAngles[i],
     hip_angle: hipAngles[i],
     hip_below_knee: hipBelowKneeFlags[i],
+    torso_lean_deg: torsoLeans[i],
+    phase: phases[i],
+    bar_source: barSources[i],
     joints: rf.joints,
   }));
+
+  const vels = reps
+    .map((r) => r.mean_velocity_ms)
+    .filter((v): v is number => v !== null && v !== undefined);
+  const drifts = reps
+    .map((r) => r.bar_drift_cm)
+    .filter((d): d is number => d !== null && d !== undefined);
 
   let summary: LiftSummary;
   if (reps.length) {
@@ -602,6 +881,21 @@ export function analyzePoseSequenceClient(
       slowest_concentric_time: slowest,
       velocity_dropoff_pct: dropoff,
       dominant_side: dominantSide,
+      tracking_mode: useSleeve ? 'sleeve_locked' : 'pose_estimated',
+      calibrated_plate_cm:
+        metersPerNormY !== null && opts?.plateDiameterMeters
+          ? Math.round(opts.plateDiameterMeters * 100)
+          : null,
+      meters_per_norm_y: metersPerNormY !== null ? Math.round(metersPerNormY * 10000) / 10000 : null,
+      plumb_x: plumbX !== null ? Math.round(plumbX * 100000) / 100000 : null,
+      trim_start_sec: opts?.trimStartSec,
+      trim_end_sec: opts?.trimEndSec,
+      avg_velocity_ms: vels.length
+        ? Math.round((vels.reduce((a, b) => a + b, 0) / vels.length) * 100) / 100
+        : null,
+      fastest_velocity_ms: vels.length ? Math.round(Math.max(...vels) * 100) / 100 : null,
+      slowest_velocity_ms: vels.length ? Math.round(Math.min(...vels) * 100) / 100 : null,
+      max_drift_cm: drifts.length ? Math.round(Math.max(...drifts) * 10) / 10 : null,
     };
   } else {
     summary = {
@@ -611,6 +905,19 @@ export function analyzePoseSequenceClient(
       slowest_concentric_time: 0,
       velocity_dropoff_pct: 0,
       dominant_side: dominantSide,
+      tracking_mode: useSleeve ? 'sleeve_locked' : 'pose_estimated',
+      calibrated_plate_cm:
+        metersPerNormY !== null && opts?.plateDiameterMeters
+          ? Math.round(opts.plateDiameterMeters * 100)
+          : null,
+      meters_per_norm_y: metersPerNormY !== null ? Math.round(metersPerNormY * 10000) / 10000 : null,
+      plumb_x: plumbX !== null ? Math.round(plumbX * 100000) / 100000 : null,
+      trim_start_sec: opts?.trimStartSec,
+      trim_end_sec: opts?.trimEndSec,
+      avg_velocity_ms: null,
+      fastest_velocity_ms: null,
+      slowest_velocity_ms: null,
+      max_drift_cm: null,
     };
   }
 

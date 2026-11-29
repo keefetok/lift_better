@@ -1,4 +1,10 @@
-import type { AnalysisResult, LiftInputType, LiftType, ProgramData } from './types';
+import type {
+  AnalysisResult,
+  ClipPrepConfig,
+  LiftInputType,
+  LiftType,
+  ProgramData,
+} from './types';
 import {
   analyzeVideoOnDevice,
   exportStoryVideoOnDevice,
@@ -71,9 +77,11 @@ export async function shareBlobFile(blob: Blob, filename: string): Promise<void>
 export async function uploadAndAnalyzeVideo(
   file: File,
   liftType: LiftInputType,
-  onProgress?: (pct: number, stage: string) => void
+  onProgress?: (pct: number, stage: string) => void,
+  prepConfig?: ClipPrepConfig
 ): Promise<AnalysisResult> {
-  const customServer = getApiBaseUrl();
+  // Always run on-device when sleeve lock or trim calibration is active
+  const customServer = prepConfig?.sleeveAnchor ? '' : getApiBaseUrl();
   if (customServer) {
     try {
       onProgress?.(20, 'Uploading to custom CV server...');
@@ -94,7 +102,7 @@ export async function uploadAndAnalyzeVideo(
     }
   }
 
-  return analyzeVideoOnDevice(file, liftType, onProgress);
+  return analyzeVideoOnDevice(file, liftType, onProgress, prepConfig);
 }
 
 export async function loadSampleSquatSession(

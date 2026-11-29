@@ -1,5 +1,17 @@
 export type LiftType = 'squat' | 'bench' | 'deadlift';
 export type LiftInputType = 'auto' | LiftType;
+export type BarPhase = 'setup' | 'eccentric' | 'bottom' | 'concentric';
+
+export interface ClipPrepConfig {
+  trimStartSec: number;
+  trimEndSec: number;
+  /** Normalized [0..1] barbell sleeve/endcap center on frame at trimStartSec */
+  sleeveAnchor: { x: number; y: number } | null;
+  /** Plate diameter as fraction of video height [0..1] when calibrated */
+  plateNormHeight: number | null;
+  /** Real-world plate diameter in meters (0.45m = standard 20/25kg plate) */
+  plateDiameterMeters: number;
+}
 
 export interface JointPoint {
   x: number;
@@ -18,6 +30,9 @@ export interface FramePose {
   knee_angle: number | null;
   hip_angle: number | null;
   hip_below_knee: boolean | null;
+  torso_lean_deg?: number | null;
+  phase?: BarPhase;
+  bar_source?: 'sleeve' | 'pose';
   joints: Record<string, JointPoint>;
 }
 
@@ -35,6 +50,17 @@ export interface RepMetric {
   depth_passed: boolean | null;
   is_slowest: boolean;
   is_fastest: boolean;
+  mean_velocity_ms?: number | null;
+  peak_velocity_ms?: number | null;
+  bar_drift_cm?: number | null;
+  sticking_time?: number | null;
+  sticking_x?: number | null;
+  sticking_y?: number | null;
+  sticking_height_pct?: number | null;
+  max_torso_lean_deg?: number | null;
+  hip_shoot_deg?: number | null;
+  form_cue?: string | null;
+  form_cue_tone?: 'good' | 'warn' | 'neutral';
 }
 
 export interface VideoMetadata {
@@ -52,6 +78,16 @@ export interface LiftSummary {
   slowest_concentric_time: number;
   velocity_dropoff_pct: number;
   dominant_side: 'left' | 'right';
+  tracking_mode?: 'sleeve_locked' | 'pose_estimated';
+  calibrated_plate_cm?: number | null;
+  meters_per_norm_y?: number | null;
+  plumb_x?: number | null;
+  trim_start_sec?: number;
+  trim_end_sec?: number;
+  avg_velocity_ms?: number | null;
+  fastest_velocity_ms?: number | null;
+  slowest_velocity_ms?: number | null;
+  max_drift_cm?: number | null;
 }
 
 export interface AnalysisResult {

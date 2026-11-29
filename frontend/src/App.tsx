@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ClipboardList,
+  Crosshair,
   Dumbbell,
   Eye,
   Loader2,
@@ -19,11 +20,12 @@ import {
   uploadAndAnalyzeVideo,
   writeLocalProgram,
 } from './api';
+import { ClipPrepStage } from './components/ClipPrepStage';
 import { IosSettings } from './components/IosSettings';
 import { ProgramTracker } from './components/ProgramTracker';
 import { RepBreakdown } from './components/RepBreakdown';
 import { StoryPlayer } from './components/StoryPlayer';
-import type { AnalysisResult, LiftInputType, LiftType } from './types';
+import type { AnalysisResult, ClipPrepConfig, LiftInputType, LiftType } from './types';
 import { consumeMagicSyncHash, pullProgramFromGoogleSheet } from './utils/googleSheetsSync';
 
 type AppTab = 'tracker' | 'analyzer' | 'settings';
@@ -34,6 +36,8 @@ export const App: React.FC = () => {
   const [selectedInputLift, setSelectedInputLift] = useState<LiftInputType>('auto');
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [isPreppingClip, setIsPreppingClip] = useState(false);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progressInfo, setProgressInfo] = useState<{ pct: number; stage: string }>({
@@ -63,25 +67,40 @@ export const App: React.FC = () => {
       });
   }, []);
 
-  const handleFileSelected = async (file: File) => {
+  const handleFileSelected = (file: File) => {
     setErrorMsg(null);
-    setIsAnalyzing(true);
-    setProgressInfo({ pct: 2, stage: 'Preparing clip on device...' });
     if (localVideoUrl) {
       URL.revokeObjectURL(localVideoUrl);
     }
     const objUrl = URL.createObjectURL(file);
+    setSourceFile(file);
     setLocalVideoUrl(objUrl);
+    setIsPreppingClip(true);
+  };
+
+  const handleRunPreparedAnalysis = async (
+    liftMode: LiftInputType,
+    prepConfig: ClipPrepConfig
+  ) => {
+    if (!sourceFile) return;
+    setSelectedInputLift(liftMode);
+    setIsPreppingClip(false);
+    setErrorMsg(null);
+    setIsAnalyzing(true);
+    setProgressInfo({ pct: 3, stage: 'Preparing clip on device...' });
 
     try {
-      const res = await uploadAndAnalyzeVideo(file, selectedInputLift, (pct, stage) => {
-        setProgressInfo({ pct, stage });
-      });
+      const res = await uploadAndAnalyzeVideo(
+        sourceFile,
+        liftMode,
+        (pct, stage) => {
+          setProgressInfo({ pct, stage });
+        },
+        prepConfig
+      );
       setAnalysis(res);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Analysis failed');
-      URL.revokeObjectURL(objUrl);
-      setLocalVideoUrl(null);
     } finally {
       setIsAnalyzing(false);
     }
@@ -89,6 +108,8 @@ export const App: React.FC = () => {
 
   const handleLoadDemo = async () => {
     setErrorMsg(null);
+    setIsPreppingClip(false);
+    setSourceFile(null);
     setIsAnalyzing(true);
     setProgressInfo({ pct: 5, stage: 'Generating 5-rep Squat demo...' });
     if (localVideoUrl) {
@@ -185,6 +206,22 @@ export const App: React.FC = () => {
         <ProgramTracker reloadKey={trackerReloadKey} />
       ) : activeTab === 'settings' ? (
         <IosSettings onProgramReplaced={() => setTrackerReloadKey((k) => k + 1)} />
+      ) : isPreppingClip && localVideoUrl ? (
+        <main className="upload-stage">
+          <ClipPrepStage
+            videoUrl={localVideoUrl}
+            initialLift={selectedInputLift}
+            onCancel={() => {
+              setIsPreppingClip(false);
+              if (!analysis && localVideoUrl) {
+                URL.revokeObjectURL(localVideoUrl);
+                setLocalVideoUrl(null);
+                setSourceFile(null);
+              }
+            }}
+            onStartAnalysis={handleRunPreparedAnalysis}
+          />
+        </main>
       ) : isAnalyzing || !analysis ? (
         <main
           className="upload-stage"
@@ -273,10 +310,33 @@ export const App: React.FC = () => {
                 <h3>
                   <Activity size={17} /> Set Telemetry &amp; Controls
                 </h3>
-                <span className="side-tag">
-                  {analysis.summary.dominant_side.toUpperCase()} side
-                </span>
+                <div className="header-badges">
+                  {analysis.summary.tracking_mode === 'sleeve_locked' && (
+                    <span className="sleeve-badge">
+                      <Crosshair size={12} /> Sleeve
+                      {analysis.summary.calibrated_plate_cm
+                        ? ` · ${analysis.summary.calibrated_plate_cm}cm`
+                        : ''}
+                    </span>
+                  )}
+                  <span className="side-tag">
+                    {analysis.summary.dominant_side.toUpperCase()} side
+                  </span>
+                </div>
               </div>
+
+              {sourceFile && localVideoUrl && (
+                <button
+                  type="button"
+                  className="retrim-bar-btn"
+                  onClick={() => setIsPreppingClip(true)}
+                >
+                  <Crosshair size={14} />
+                  {analysis.summary.tracking_mode === 'sleeve_locked'
+                    ? 'Adjust Trim / Re-lock Barbell Sleeve'
+                    : 'Tap to Lock Barbell Sleeve & 45cm Plate (m/s)'}
+                </button>
+              )}
 
               <div className="control-row">
                 <span className="control-label">Lift</span>
@@ -324,30 +384,65 @@ export const App: React.FC = () => {
               </div>
 
               <div className="kpi-grid">
-                <div className="kpi-box">
-                  <span className="kpi-label">Avg Speed</span>
-                  <strong className="kpi-val">
-                    {analysis.summary.avg_concentric_time.toFixed(2)}s
-                  </strong>
-                </div>
-                <div className="kpi-box">
-                  <span className="kpi-label">Fastest</span>
-                  <strong className="kpi-val text-blue">
-                    {analysis.summary.fastest_concentric_time.toFixed(2)}s
-                  </strong>
-                </div>
-                <div className="kpi-box">
-                  <span className="kpi-label">Slowest Grind</span>
-                  <strong className="kpi-val text-gold">
-                    {analysis.summary.slowest_concentric_time.toFixed(2)}s
-                  </strong>
-                </div>
-                <div className="kpi-box">
-                  <span className="kpi-label">Drop-off</span>
-                  <strong className="kpi-val">
-                    {analysis.summary.velocity_dropoff_pct.toFixed(0)}%
-                  </strong>
-                </div>
+                {analysis.summary.avg_velocity_ms !== null &&
+                analysis.summary.avg_velocity_ms !== undefined ? (
+                  <>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Avg Velocity</span>
+                      <strong className="kpi-val">
+                        {analysis.summary.avg_velocity_ms.toFixed(2)} m/s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Fastest Rep</span>
+                      <strong className="kpi-val text-blue">
+                        {(analysis.summary.fastest_velocity_ms ?? 0).toFixed(2)} m/s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Slowest Grind</span>
+                      <strong className="kpi-val text-gold">
+                        {(analysis.summary.slowest_velocity_ms ?? 0).toFixed(2)} m/s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Max Bar Drift</span>
+                      <strong className="kpi-val">
+                        {analysis.summary.max_drift_cm !== null &&
+                        analysis.summary.max_drift_cm !== undefined
+                          ? `${analysis.summary.max_drift_cm.toFixed(1)} cm`
+                          : `${analysis.summary.velocity_dropoff_pct.toFixed(0)}%`}
+                      </strong>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Avg Speed</span>
+                      <strong className="kpi-val">
+                        {analysis.summary.avg_concentric_time.toFixed(2)}s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Fastest</span>
+                      <strong className="kpi-val text-blue">
+                        {analysis.summary.fastest_concentric_time.toFixed(2)}s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Slowest Grind</span>
+                      <strong className="kpi-val text-gold">
+                        {analysis.summary.slowest_concentric_time.toFixed(2)}s
+                      </strong>
+                    </div>
+                    <div className="kpi-box">
+                      <span className="kpi-label">Drop-off</span>
+                      <strong className="kpi-val">
+                        {analysis.summary.velocity_dropoff_pct.toFixed(0)}%
+                      </strong>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="export-box">
@@ -387,6 +482,7 @@ export const App: React.FC = () => {
               <RepBreakdown
                 reps={analysis.reps}
                 liftType={analysis.lift_type}
+                trimStartSec={analysis.summary.trim_start_sec ?? 0}
                 onJumpToRep={(time) =>
                   setSeekRequest((prev) => ({ time, seq: (prev?.seq || 0) + 1 }))
                 }

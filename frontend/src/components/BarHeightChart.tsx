@@ -4,6 +4,7 @@ import type { FramePose, RepMetric } from '../types';
 interface BarHeightChartProps {
   frames: FramePose[];
   reps: RepMetric[];
+  startTime?: number;
   duration: number;
   currentTime: number;
   onSeek: (timeSec: number) => void;
@@ -12,12 +13,16 @@ interface BarHeightChartProps {
 export const BarHeightChart: React.FC<BarHeightChartProps> = ({
   frames,
   reps,
+  startTime = 0,
   duration,
   currentTime,
   onSeek,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDraggingRef = useRef(false);
+  const hasVelocity = reps.some(
+    (r) => r.mean_velocity_ms !== null && r.mean_velocity_ms !== undefined
+  );
 
   const getPlotRect = (width: number, height: number) => {
     const x0 = 18;
@@ -30,14 +35,14 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
   const clientXToTime = useCallback(
     (clientX: number) => {
       const canvas = canvasRef.current;
-      if (!canvas || duration <= 0) return 0;
+      if (!canvas || duration <= 0) return startTime;
       const rect = canvas.getBoundingClientRect();
       const { x0, w } = getPlotRect(rect.width, rect.height);
       const relX = clientX - rect.left - x0;
       const ratio = Math.max(0, Math.min(1, relX / w));
-      return ratio * duration;
+      return startTime + ratio * duration;
     },
-    [duration]
+    [duration, startTime]
   );
 
   useEffect(() => {
@@ -62,7 +67,7 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
     const { x0, y0, x1, y1, w, h } = getPlotRect(cssWidth, cssHeight);
     const safeDur = Math.max(0.01, duration);
 
-    const timeToX = (t: number) => x0 + Math.max(0, Math.min(1, t / safeDur)) * w;
+    const timeToX = (t: number) => x0 + Math.max(0, Math.min(1, (t - startTime) / safeDur)) * w;
     const heightToY = (val: number) => y1 - Math.max(0, Math.min(1, val)) * h;
 
     // Subtle horizontal reference lines
@@ -76,7 +81,7 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
       ctx.stroke();
     });
 
-    // Concentric phase shaded vertical zones + rep numbers + concentric durations
+    // Concentric phase shaded vertical zones + rep numbers + m/s or concentric duration
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -93,29 +98,63 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
       ctx.fillStyle = 'rgba(225, 225, 234, 0.9)';
       ctx.fillText(String(rep.rep_number), midX, 14);
 
-      // Concentric duration at bottom (slowest grind rep highlighted in Hevy PRO gold)
-      ctx.font = '700 12px Inter, system-ui, sans-serif';
+      // Velocity (m/s) or concentric duration at bottom
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
       ctx.fillStyle =
         rep.is_slowest && reps.length > 1 ? '#f2cc0f' : 'rgba(232, 232, 240, 0.92)';
-      ctx.fillText(`${rep.concentric_duration.toFixed(1)}s`, midX, cssHeight - 12);
+      const bottomLabel =
+        rep.mean_velocity_ms !== null && rep.mean_velocity_ms !== undefined
+          ? `${rep.mean_velocity_ms.toFixed(2)}`
+          : `${rep.concentric_duration.toFixed(1)}s`;
+      ctx.fillText(bottomLabel, midX, cssHeight - 12);
     });
 
-    // Electric sky-blue bar-height curve
+    // Phase-colored bar-height curve
     const validFrames = frames.filter((f) => f.bar_height !== null);
     if (validFrames.length >= 2) {
-      ctx.beginPath();
-      validFrames.forEach((f, idx) => {
-        const px = timeToX(f.timestamp);
-        const py = heightToY(f.bar_height as number);
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2.5;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.stroke();
+      for (let i = 1; i < validFrames.length; i += 1) {
+        const prev = validFrames[i - 1];
+        const curr = validFrames[i];
+        ctx.beginPath();
+        ctx.moveTo(timeToX(prev.timestamp), heightToY(prev.bar_height as number));
+        ctx.lineTo(timeToX(curr.timestamp), heightToY(curr.bar_height as number));
+        ctx.strokeStyle =
+          curr.phase === 'concentric'
+            ? '#34d399'
+            : curr.phase === 'eccentric'
+              ? '#38bdf8'
+              : 'rgba(148, 163, 184, 0.65)';
+        ctx.stroke();
+      }
     }
+
+    // Sticking-point diamond markers on curve
+    reps.forEach((rep) => {
+      if (rep.sticking_time !== null && rep.sticking_time !== undefined) {
+        let bestF = validFrames[0];
+        for (const vf of validFrames) {
+          if (Math.abs(vf.timestamp - rep.sticking_time) < Math.abs((bestF?.timestamp ?? 0) - rep.sticking_time)) {
+            bestF = vf;
+          }
+        }
+        if (bestF && bestF.bar_height !== null) {
+          const sx = timeToX(rep.sticking_time);
+          const sy = heightToY(bestF.bar_height);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = '#f97316';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(-3.8, -3.8, 7.6, 7.6);
+          ctx.strokeRect(-3.8, -3.8, 7.6, 7.6);
+          ctx.restore();
+        }
+      }
+    });
 
     // Synced white vertical playhead cursor
     const cursorX = timeToX(currentTime);
@@ -127,7 +166,7 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
     ctx.stroke();
 
     ctx.restore();
-  }, [frames, reps, duration, currentTime]);
+  }, [frames, reps, startTime, duration, currentTime]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     isDraggingRef.current = true;
@@ -161,7 +200,9 @@ export const BarHeightChart: React.FC<BarHeightChartProps> = ({
       </div>
       <div className="chart-captions">
         <span>BAR HEIGHT</span>
-        <span className="caption-accent">REP TIME · SECONDS</span>
+        <span className="caption-accent">
+          {hasVelocity ? 'MEAN VELOCITY · M/S' : 'REP TIME · SECONDS'}
+        </span>
       </div>
     </div>
   );
