@@ -2924,3 +2924,145 @@ body,
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
+
+
+/* =========================================================
+   Google Sheets Live Sync Bar & Native iOS Toggle Switch
+   ========================================================= */
+
+.sheet-sync-bar {
+  background: #121217;
+  border: 1px solid rgba(29, 155, 240, 0.24);
+  border-radius: 16px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sheet-sync-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheet-sync-label-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sheet-sync-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sheet-sync-sub {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.sheet-sync-sub.err {
+  color: #f87171;
+}
+
+.sheet-sync-sub.ok {
+  color: var(--accent-blue-bright);
+}
+
+.sheet-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sync-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg-tile);
+  border: 1px solid var(--border-subtle);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.sync-mini-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sync-mini-btn.accent {
+  background: var(--accent-blue-soft);
+  border-color: rgba(29, 155, 240, 0.4);
+  color: var(--accent-blue-bright);
+}
+
+.sheet-config-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.toggle-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: #18181f;
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 12px 14px;
+}
+
+.switch-title {
+  font-size: 0.86rem;
+  color: #ffffff;
+  display: block;
+}
+
+.switch-sub {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.ios-toggle {
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: #32323a;
+  padding: 3px;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  transition: background 0.18s ease;
+}
+
+.ios-toggle.on {
+  background: var(--accent-blue);
+}
+
+.ios-toggle-knob {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
+}
+
+.ios-toggle.on .ios-toggle-knob {
+  transform: translateX(20px);
+}

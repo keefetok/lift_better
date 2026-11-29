@@ -87,6 +87,20 @@ export interface AthleteProfile {
   unit: 'kg' | 'lb';
 }
 
+export interface SheetCellRef {
+  row: number;
+  actual_load_col: number;
+  ls_rpe_col: number;
+}
+
+export interface SheetSyncConfig {
+  webAppUrl: string;
+  secret: string;
+  sheetName: string;
+  autoSyncEnabled: boolean;
+  lastSyncedAt: string | null;
+}
+
 export interface ExerciseEntry {
   id: string;
   name: string;
@@ -99,6 +113,7 @@ export interface ExerciseEntry {
   actual_load: number | null;
   actual_reps: number | null;
   rpe: number | null;
+  sheet_ref?: SheetCellRef;
 }
 
 export interface WorkoutDay {

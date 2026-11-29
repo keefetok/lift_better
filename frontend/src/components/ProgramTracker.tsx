@@ -8,6 +8,10 @@ import {
   ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Loader2,
   Plus,
   Search,
   Smartphone,
@@ -15,11 +19,12 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { fetchProgramTracker, saveProgramTracker } from '../api';
+import { fetchProgramTracker, saveProgramTracker, writeLocalProgram } from '../api';
 import type {
   ExerciseCategory,
   ExerciseEntry,
   ProgramData,
+  SheetSyncConfig,
   TrainingWeek,
   WorkoutDay,
 } from '../types';
@@ -30,6 +35,15 @@ import {
   type DistinctExercisePreset,
   type PresetGroupKey,
 } from '../utils/exercisePresets';
+import {
+  enqueueSheetCellUpdate,
+  flushPendingSheetUpdates,
+  getPendingSheetUpdates,
+  getSheetSyncConfig,
+  pullProgramFromGoogleSheet,
+  pushAllLoggedRowsToGoogleSheet,
+  saveSheetSyncConfig,
+} from '../utils/googleSheetsSync';
 import {
   computeExerciseMetrics,
   computeWeeklySbdSummary,
@@ -82,6 +96,15 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
   const [collapsedDaysMap, setCollapsedDaysMap] = useState<Record<string, boolean>>({});
   const [collapsedLiftsMap, setCollapsedLiftsMap] = useState<Record<string, boolean>>({});
 
+  // Google Sheets 2-Way Sync state
+  const [sheetCfg, setSheetCfg] = useState<SheetSyncConfig>(() => getSheetSyncConfig());
+  const [pendingCount, setPendingCount] = useState<number>(() => getPendingSheetUpdates().length);
+  const [sheetSyncBusy, setSheetSyncBusy] = useState<'idle' | 'pulling' | 'pushing'>('idle');
+  const [sheetStatusMsg, setSheetStatusMsg] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  );
+  const sheetFlushTimerRef = useRef<number | null>(null);
+
   // Add-Exercise iOS Bottom Sheet state
   const [addingExerciseDayId, setAddingExerciseDayId] = useState<string | null>(null);
   const [presetFilter, setPresetFilter] = useState<'all' | PresetGroupKey>('all');
@@ -113,6 +136,8 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
       setActiveWeekIdx(0);
       setSaveBadge(syncedWithServer ? 'synced' : 'device');
     });
+    setSheetCfg(getSheetSyncConfig());
+    setPendingCount(getPendingSheetUpdates().length);
   }, [reloadKey]);
 
   // Auto-slide the 4-pill week strip so activeWeekIdx starts the 4-slot window (e.g. W6 -> W6,W7,W8,W9)
@@ -380,23 +405,130 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
     setAddingExerciseDayId(null);
   };
 
+  const runSheetFlush = async () => {
+    const cfg = getSheetSyncConfig();
+    if (!cfg.webAppUrl) return;
+    setSheetSyncBusy('pushing');
+    setSheetStatusMsg(null);
+    try {
+      const { writtenCells } = await flushPendingSheetUpdates();
+      setPendingCount(0);
+      setSheetCfg(getSheetSyncConfig());
+      if (writtenCells > 0) {
+        setSheetStatusMsg({ text: `Synced ${writtenCells} cell${writtenCells === 1 ? '' : 's'} to Sheet ✓` });
+      }
+    } catch (err) {
+      setSheetStatusMsg({
+        text: err instanceof Error ? err.message : 'Offline — queued for Sheet sync',
+        isError: true,
+      });
+    } finally {
+      setSheetSyncBusy('idle');
+    }
+  };
+
+  const handleToggleAutoSync = () => {
+    const next = saveSheetSyncConfig({
+      ...sheetCfg,
+      autoSyncEnabled: !sheetCfg.autoSyncEnabled,
+    });
+    setSheetCfg(next);
+    if (next.autoSyncEnabled && next.webAppUrl && getPendingSheetUpdates().length > 0) {
+      runSheetFlush();
+    }
+  };
+
+  const handleManualPullSheet = async () => {
+    if (!sheetCfg.webAppUrl) return;
+    setSheetSyncBusy('pulling');
+    setSheetStatusMsg(null);
+    try {
+      const { program: pulled } = await pullProgramFromGoogleSheet(sheetCfg);
+      writeLocalProgram(pulled);
+      setProgram(pulled);
+      setSheetCfg(getSheetSyncConfig());
+      setSheetStatusMsg({ text: `Pulled ${pulled.weeks.length} weeks from Sheet ✓` });
+    } catch (err) {
+      setSheetStatusMsg({
+        text: err instanceof Error ? err.message : 'Pull failed',
+        isError: true,
+      });
+    } finally {
+      setSheetSyncBusy('idle');
+    }
+  };
+
+  const handleManualPushSheet = async () => {
+    if (!sheetCfg.webAppUrl || !program) return;
+    setSheetSyncBusy('pushing');
+    setSheetStatusMsg(null);
+    try {
+      const pending = getPendingSheetUpdates();
+      const { writtenCells } = pending.length
+        ? await flushPendingSheetUpdates()
+        : await pushAllLoggedRowsToGoogleSheet(program);
+      setPendingCount(0);
+      setSheetCfg(getSheetSyncConfig());
+      setSheetStatusMsg({
+        text:
+          writtenCells > 0
+            ? `Pushed ${writtenCells} cell${writtenCells === 1 ? '' : 's'} to Sheet ✓`
+            : 'No Sheet-linked cells to push (Pull first)',
+      });
+    } catch (err) {
+      setSheetStatusMsg({
+        text: err instanceof Error ? err.message : 'Push failed',
+        isError: true,
+      });
+    } finally {
+      setSheetSyncBusy('idle');
+    }
+  };
+
   const updateExerciseField = (
     weekIdx: number,
     dayId: string,
     exId: string,
     patch: Partial<ExerciseEntry>
   ) => {
+    const isLogField = 'actual_load' in patch || 'rpe' in patch;
+    let updatedRefEntry: ExerciseEntry | null = null;
+
     updateWeek(weekIdx, (w) => ({
       ...w,
       days: w.days.map((d) =>
         d.id === dayId
           ? {
               ...d,
-              exercises: d.exercises.map((ex) => (ex.id === exId ? { ...ex, ...patch } : ex)),
+              exercises: d.exercises.map((ex) => {
+                if (ex.id !== exId) return ex;
+                const merged = { ...ex, ...patch };
+                if (isLogField && merged.sheet_ref) {
+                  updatedRefEntry = merged;
+                }
+                return merged;
+              }),
             }
           : d
       ),
     }));
+
+    // Log-Only Writeback: enqueue ONLY ACTUAL LOAD & LS RPE for Google Sheets
+    if (updatedRefEntry && (updatedRefEntry as ExerciseEntry).sheet_ref) {
+      const entry = updatedRefEntry as ExerciseEntry;
+      const q = enqueueSheetCellUpdate(entry.sheet_ref!, entry.actual_load, entry.rpe);
+      setPendingCount(q.length);
+
+      const cfg = getSheetSyncConfig();
+      if (cfg.webAppUrl && cfg.autoSyncEnabled) {
+        if (sheetFlushTimerRef.current) {
+          window.clearTimeout(sheetFlushTimerRef.current);
+        }
+        sheetFlushTimerRef.current = window.setTimeout(() => {
+          runSheetFlush();
+        }, 900);
+      }
+    }
   };
 
   const deleteExercise = (weekIdx: number, dayId: string, exId: string) => {
@@ -452,6 +584,77 @@ export const ProgramTracker: React.FC<ProgramTrackerProps> = ({ reloadKey = 0 })
 
   return (
     <div className="tracker-root">
+      {/* Google Sheet 2-Way Live Sync Bar (visible once linked in iOS App tab) */}
+      {sheetCfg.webAppUrl && (
+        <section className="sheet-sync-bar">
+          <div className="sheet-sync-left">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={sheetCfg.autoSyncEnabled}
+              className={`ios-toggle ${sheetCfg.autoSyncEnabled ? 'on' : ''}`}
+              onClick={handleToggleAutoSync}
+              title="Toggle automatic Google Sheet sync"
+            >
+              <span className="ios-toggle-knob" />
+            </button>
+
+            <div className="sheet-sync-label-col">
+              <span className="sheet-sync-title">
+                <Cloud size={14} /> Sheet Auto-Sync {sheetCfg.autoSyncEnabled ? 'ON' : 'OFF'}
+              </span>
+              <span
+                className={`sheet-sync-sub ${
+                  sheetStatusMsg?.isError ? 'err' : sheetStatusMsg ? 'ok' : ''
+                }`}
+              >
+                {sheetSyncBusy === 'pulling'
+                  ? 'Pulling latest sheet...'
+                  : sheetSyncBusy === 'pushing'
+                    ? 'Writing ACTUAL LOAD & LS RPE...'
+                    : sheetStatusMsg
+                      ? sheetStatusMsg.text
+                      : pendingCount > 0
+                        ? `${pendingCount} lift${pendingCount === 1 ? '' : 's'} queued to push`
+                        : 'Log-only sync (formulas protected)'}
+              </span>
+            </div>
+          </div>
+
+          <div className="sheet-sync-actions">
+            <button
+              type="button"
+              className="sync-mini-btn"
+              onClick={handleManualPullSheet}
+              disabled={sheetSyncBusy !== 'idle'}
+              title="Pull latest programming from Google Sheet"
+            >
+              {sheetSyncBusy === 'pulling' ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <CloudDownload size={14} />
+              )}
+              Pull
+            </button>
+
+            <button
+              type="button"
+              className={`sync-mini-btn ${pendingCount > 0 ? 'accent' : ''}`}
+              onClick={handleManualPushSheet}
+              disabled={sheetSyncBusy !== 'idle'}
+              title="Push logged ACTUAL LOAD & LS RPE to Google Sheet"
+            >
+              {sheetSyncBusy === 'pushing' ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <CloudUpload size={14} />
+              )}
+              Push{pendingCount > 0 ? ` (${pendingCount})` : ''}
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Top Athlete 1RM & Meet Strip */}
       <section className="athlete-strip-card">
         <div className="maxes-row-grid">

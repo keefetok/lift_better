@@ -1,9 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   Cpu,
   Download,
   FileSpreadsheet,
+  Loader2,
+  RefreshCw,
   RotateCcw,
   Share,
   Smartphone,
@@ -13,8 +16,14 @@ import {
   readLocalProgram,
   resetProgramToDefault,
   saveProgramTracker,
+  writeLocalProgram,
 } from '../api';
-import type { ProgramData } from '../types';
+import type { ProgramData, SheetSyncConfig } from '../types';
+import {
+  getSheetSyncConfig,
+  pullProgramFromGoogleSheet,
+  saveSheetSyncConfig,
+} from '../utils/googleSheetsSync';
 import { importRtsSpreadsheetCsv } from '../utils/rtsCsvImporter';
 
 interface IosSettingsProps {
@@ -24,11 +33,54 @@ interface IosSettingsProps {
 export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) => {
   const importRef = useRef<HTMLInputElement | null>(null);
   const csvImportRef = useRef<HTMLInputElement | null>(null);
+
+  const [sheetCfg, setSheetCfg] = useState<SheetSyncConfig>(() => getSheetSyncConfig());
+  const [isConnectingSheet, setIsConnectingSheet] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
 
   const isStandaloneIos =
     (window.navigator as Navigator & { standalone?: boolean }).standalone === true ||
     window.matchMedia('(display-mode: standalone)').matches;
+
+  const showSuccess = (msg: string) => {
+    setErrorToast(null);
+    setStatusToast(msg);
+    window.setTimeout(() => setStatusToast(null), 3500);
+  };
+
+  const showError = (msg: string) => {
+    setStatusToast(null);
+    setErrorToast(msg);
+  };
+
+  const handleSaveAndPullSheet = async () => {
+    setErrorToast(null);
+    const saved = saveSheetSyncConfig(sheetCfg);
+    setSheetCfg(saved);
+
+    if (!saved.webAppUrl) {
+      showSuccess('Google Sheet sync URL cleared.');
+      onProgramReplaced?.();
+      return;
+    }
+
+    setIsConnectingSheet(true);
+    try {
+      const { program, syncedAt } = await pullProgramFromGoogleSheet(saved);
+      writeLocalProgram(program);
+      const updatedCfg = saveSheetSyncConfig({ ...saved, lastSyncedAt: syncedAt });
+      setSheetCfg(updatedCfg);
+      onProgramReplaced?.();
+      showSuccess(
+        `Connected! Pulled ${program.weeks.length} weeks from "${program.program_name}".`
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Failed to connect to Google Sheet.');
+    } finally {
+      setIsConnectingSheet(false);
+    }
+  };
 
   const handleExportJsonBackup = () => {
     const data = readLocalProgram();
@@ -53,18 +105,16 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
       }
       await saveProgramTracker(parsed);
       onProgramReplaced?.();
-      setStatusToast('Training block restored onto iPhone!');
-      window.setTimeout(() => setStatusToast(null), 3000);
+      showSuccess('Training block restored onto iPhone!');
     } catch {
-      setStatusToast('Invalid backup file.');
+      showError('Invalid backup file.');
     }
   };
 
   const handleResetDemoBlock = async () => {
     await resetProgramToDefault();
     onProgramReplaced?.();
-    setStatusToast('Loaded 12-Week Mon/Tue/Thu/Sat block!');
-    window.setTimeout(() => setStatusToast(null), 2500);
+    showSuccess('Loaded 12-Week Mon/Tue/Thu/Sat block!');
   };
 
   const handleImportGoogleSheetCsv = async (file: File) => {
@@ -73,25 +123,121 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
       const imported = importRtsSpreadsheetCsv(csvText);
       await saveProgramTracker(imported);
       onProgramReplaced?.();
-      setStatusToast(
-        `Imported ${imported.weeks.length} weeks from Google Sheet CSV!`
-      );
-      window.setTimeout(() => setStatusToast(null), 3500);
+      showSuccess(`Imported ${imported.weeks.length} weeks from Google Sheet CSV!`);
     } catch (err) {
-      setStatusToast(
-        err instanceof Error ? err.message : 'Failed to parse Google Sheet CSV.'
-      );
+      showError(err instanceof Error ? err.message : 'Failed to parse Google Sheet CSV.');
     }
   };
 
   return (
     <main className="settings-stage">
       <div className="stage-heading">
-        <h2>iOS App &amp; Data</h2>
-        <p>Runs 100% on your iPhone — zero PC or PowerShell window required.</p>
+        <h2>iOS App &amp; Sheet Sync</h2>
+        <p>Connect your coach&apos;s Google Sheet for 2-way live sync, or run 100% offline.</p>
       </div>
 
       {statusToast && <div className="toast-banner">{statusToast}</div>}
+      {errorToast && <div className="error-banner">{errorToast}</div>}
+
+      {/* Google Sheets 2-Way Live Sync Card */}
+      <section className="panel-card">
+        <div className="panel-header">
+          <h3>
+            <Cloud size={18} /> Google Sheets Live Sync
+          </h3>
+          <span className={`status-pill ${sheetCfg.webAppUrl ? 'ok' : 'info'}`}>
+            {sheetCfg.webAppUrl
+              ? sheetCfg.autoSyncEnabled
+                ? 'Auto-Sync ON ✓'
+                : 'Connected (Manual)'
+              : 'Not Linked'}
+          </span>
+        </div>
+
+        <p className="settings-note">
+          Paste your Google Sheet&apos;s <strong>Apps Script Web App URL</strong> below. Log-only
+          writeback updates only <strong>ACTUAL LOAD</strong> and <strong>LS RPE</strong> cells,
+          leaving all coach prescriptions and formulas untouched.
+        </p>
+
+        <div className="sheet-config-stack">
+          <label className="spacious-box">
+            <span className="box-lbl">APPS SCRIPT WEB APP URL</span>
+            <input
+              type="url"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              value={sheetCfg.webAppUrl}
+              onChange={(e) => setSheetCfg({ ...sheetCfg, webAppUrl: e.target.value })}
+            />
+          </label>
+
+          <div className="spacious-grid cols-2">
+            <label className="spacious-box">
+              <span className="box-lbl">SYNC PASSCODE</span>
+              <input
+                type="password"
+                placeholder="Matches SYNC_SECRET"
+                value={sheetCfg.secret}
+                onChange={(e) => setSheetCfg({ ...sheetCfg, secret: e.target.value })}
+              />
+            </label>
+
+            <label className="spacious-box">
+              <span className="box-lbl">TAB NAME (OPTIONAL)</span>
+              <input
+                type="text"
+                placeholder="First tab if blank"
+                value={sheetCfg.sheetName}
+                onChange={(e) => setSheetCfg({ ...sheetCfg, sheetName: e.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="toggle-switch-row">
+            <div>
+              <strong className="switch-title">Auto-Sync Logged Sets to Sheet</strong>
+              <p className="switch-sub">
+                Automatically pushes ACTUAL LOAD &amp; LS RPE changes in the background
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={sheetCfg.autoSyncEnabled}
+              className={`ios-toggle ${sheetCfg.autoSyncEnabled ? 'on' : ''}`}
+              onClick={() => {
+                const updated = saveSheetSyncConfig({
+                  ...sheetCfg,
+                  autoSyncEnabled: !sheetCfg.autoSyncEnabled,
+                });
+                setSheetCfg(updated);
+                onProgramReplaced?.();
+              }}
+            >
+              <span className="ios-toggle-knob" />
+            </button>
+          </div>
+
+          <div className="backup-actions-row">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={handleSaveAndPullSheet}
+              disabled={isConnectingSheet}
+            >
+              {isConnectingSheet ? (
+                <>
+                  <Loader2 size={16} className="spin" /> Pulling Sheet...
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={15} /> Save &amp; Pull Sheet
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* On-Device Engine Card */}
       <section className="panel-card">
@@ -106,8 +252,7 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
 
         <p className="settings-note">
           Both your <strong>Session Tracker</strong> and <strong>MediaPipe Pose CV</strong> run
-          directly on your iPhone via WebGL/WASM and Service Worker caching. Your PC can be
-          completely shut down and the app works 24/7 in the gym.
+          directly on your iPhone via WebGL/WASM and Service Worker caching.
         </p>
       </section>
 
@@ -124,43 +269,30 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
 
         {isStandaloneIos ? (
           <p className="settings-note">
-            You are running <strong>Lift Better</strong> from your iPhone Home Screen in standalone
-            mode. All workouts and cached AI weights live directly on your phone.
+            Running <strong>Lift Better</strong> from your iPhone Home Screen in standalone mode.
           </p>
         ) : (
           <div className="ios-install-steps">
-            <p className="settings-note">
-              To install your permanent <strong>Lift Better</strong> Home Screen icon:
-            </p>
             <ol className="step-list">
               <li>
                 Open <strong>https://keefetok.github.io/lift_better/</strong> in{' '}
-                <strong>Safari</strong> on your iPhone.
+                <strong>Safari</strong>.
               </li>
               <li>
-                Tap the iOS <Share size={14} className="inline-ic" /> <strong>Share</strong> button
-                at the bottom of Safari.
-              </li>
-              <li>
-                Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.
+                Tap <Share size={14} className="inline-ic" /> <strong>Share</strong> →{' '}
+                <strong>Add to Home Screen</strong>.
               </li>
             </ol>
           </div>
         )}
       </section>
 
-      {/* On-Device Data Backup & Google Sheet CSV Import */}
+      {/* Manual CSV Import & JSON Backup */}
       <section className="panel-card">
         <div className="panel-header">
-          <h3>Google Sheet Import &amp; Backup</h3>
+          <h3>Manual CSV Import &amp; Backup</h3>
           <span className="side-tag">CSV / JSON</span>
         </div>
-
-        <p className="settings-note">
-          In Google Sheets, click <strong>File → Download → Comma Separated Values (.csv)</strong>{' '}
-          and tap <strong>Import Sheet CSV</strong> below to pull every week, day, target load,
-          actual load, and RPE straight onto your iPhone.
-        </p>
 
         <input
           ref={csvImportRef}
@@ -189,10 +321,10 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
         <div className="backup-actions-row">
           <button
             type="button"
-            className="primary-btn"
+            className="secondary-btn"
             onClick={() => csvImportRef.current?.click()}
           >
-            <FileSpreadsheet size={16} /> Import Sheet CSV
+            <FileSpreadsheet size={16} /> Import CSV
           </button>
           <button type="button" className="secondary-btn" onClick={handleExportJsonBackup}>
             <Download size={16} /> Export JSON
@@ -205,7 +337,7 @@ export const IosSettings: React.FC<IosSettingsProps> = ({ onProgramReplaced }) =
             <Upload size={16} /> Import JSON
           </button>
           <button type="button" className="secondary-btn" onClick={handleResetDemoBlock}>
-            <RotateCcw size={16} /> Reload 12-Wk Seed
+            <RotateCcw size={16} /> Reload Seed
           </button>
         </div>
       </section>
