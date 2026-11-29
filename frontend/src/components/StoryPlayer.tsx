@@ -9,6 +9,7 @@ interface StoryPlayerProps {
   showSkeleton: boolean;
   showBarTrail: boolean;
   showAngles: boolean;
+  showSymmetry?: boolean;
   seekRequest: { time: number; seq: number } | null;
 }
 
@@ -33,6 +34,7 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
   showSkeleton,
   showBarTrail,
   showAngles,
+  showSymmetry = false,
   seekRequest,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -237,6 +239,8 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
               const dom = analysis.summary.dominant_side;
               const opp = dom === 'left' ? 'right' : 'left';
               const joints = pose.joints;
+              const isFrontBack =
+                analysis.summary.symmetry?.camera_view === 'front_back' || showSymmetry;
 
               const drawSegment = (
                 aName: string,
@@ -260,8 +264,10 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
                 }
               };
 
-              // 1. Far-side limbs (subtle translucent blue so side-view occlusion stays clean)
-              const farColor = 'rgba(56, 189, 248, 0.42)';
+              // 1. Secondary / Opposite side limbs (full brightness in Front/Back or Symmetry mode!)
+              const farColor = isFrontBack
+                ? 'rgba(56, 189, 248, 0.92)'
+                : 'rgba(56, 189, 248, 0.42)';
               const farSegments: [string, string][] = [
                 [`${opp}_shoulder`, `${opp}_elbow`],
                 [`${opp}_elbow`, `${opp}_wrist`],
@@ -272,7 +278,9 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
                 [`${opp}_heel`, `${opp}_foot_index`],
                 [`${opp}_ankle`, `${opp}_foot_index`],
               ];
-              farSegments.forEach(([a, b]) => drawSegment(a, b, farColor, 2, 0.45));
+              farSegments.forEach(([a, b]) =>
+                drawSegment(a, b, farColor, isFrontBack ? 2.6 : 2, isFrontBack ? 0.38 : 0.45)
+              );
 
               // 2. Core + near-side (dominant) limbs in crisp Electric Blue
               const nearColor = 'rgba(29, 155, 240, 0.96)';
@@ -347,8 +355,11 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
                 `${opp}_hip`,
                 `${opp}_knee`,
                 `${opp}_ankle`,
+                `${opp}_heel`,
                 `${opp}_foot_index`,
-              ].forEach((n) => drawJoint(n, 3.1, 0.55, 0.45));
+              ].forEach((n) =>
+                drawJoint(n, isFrontBack ? 4.0 : 3.1, isFrontBack ? 0.95 : 0.55, isFrontBack ? 0.38 : 0.45)
+              );
 
               [
                 `${dom}_shoulder`,
@@ -376,6 +387,144 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
                 ctx.arc(bx, by, 5, 0, Math.PI * 2);
                 ctx.fillStyle = '#f5d142';
                 ctx.fill();
+              }
+            }
+
+            // Live L/R Symmetry, Bar Tilt, Hip Shift, Forearm & Toe Flare Overlay
+            if (pose && pose.detected && showSymmetry) {
+              const j = pose.joints;
+              const drawMiniBadge = (x: number, y: number, text: string, color: string) => {
+                ctx.font = '700 10.5px Inter, system-ui, sans-serif';
+                const tw = ctx.measureText(text).width;
+                ctx.fillStyle = 'rgba(10, 12, 18, 0.82)';
+                ctx.beginPath();
+                ctx.roundRect(x - tw / 2 - 6, y - 9, tw + 12, 18, 6);
+                ctx.fill();
+                ctx.fillStyle = color;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(text, x, y);
+                ctx.textAlign = 'start';
+              };
+
+              // Stance midline plumb + lateral hip shift indicator
+              const lAnk = j.left_ankle;
+              const rAnk = j.right_ankle;
+              const lHip = j.left_hip;
+              const rHip = j.right_hip;
+              if (
+                lAnk &&
+                rAnk &&
+                Math.min(lAnk.visibility, rAnk.visibility) >= 0.4 &&
+                Math.abs(lAnk.x - rAnk.x) >= 0.04
+              ) {
+                const midAnkX = 0.5 * (lAnk.x + rAnk.x);
+                const midAnkY = 0.5 * (lAnk.y + rAnk.y);
+                const [mx, my] = toPx(midAnkX, midAnkY);
+                ctx.save();
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.moveTo(mx, offY + drawH * 0.16);
+                ctx.lineTo(mx, my + 8);
+                ctx.strokeStyle = 'rgba(167, 139, 250, 0.65)';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.restore();
+
+                if (lHip && rHip && Math.min(lHip.visibility, rHip.visibility) >= 0.4) {
+                  const [hx, hy] = toPx(0.5 * (lHip.x + rHip.x), 0.5 * (lHip.y + rHip.y));
+                  ctx.beginPath();
+                  ctx.moveTo(mx, hy);
+                  ctx.lineTo(hx, hy);
+                  ctx.strokeStyle =
+                    Math.abs(pose.hip_shift_pct ?? 0) >= 5 ? '#f97316' : '#34d399';
+                  ctx.lineWidth = 2.4;
+                  ctx.stroke();
+
+                  if (pose.hip_shift_pct !== null && pose.hip_shift_pct !== undefined) {
+                    const absShift = Math.abs(pose.hip_shift_pct);
+                    if (absShift >= 3.5) {
+                      drawMiniBadge(
+                        0.5 * (mx + hx),
+                        hy - 13,
+                        `Shift ${absShift.toFixed(0)}%`,
+                        absShift >= 5 ? '#fdba74' : '#6ee7b7'
+                      );
+                    }
+                  }
+                }
+              }
+
+              // Wrist-to-wrist bar level line + tilt angle
+              const lWr = j.left_wrist;
+              const rWr = j.right_wrist;
+              if (
+                lWr &&
+                rWr &&
+                Math.min(lWr.visibility, rWr.visibility) >= 0.42 &&
+                Math.abs(lWr.x - rWr.x) >= 0.05
+              ) {
+                const [lx, ly] = toPx(lWr.x, lWr.y);
+                const [rx, ry] = toPx(rWr.x, rWr.y);
+                const absTilt = Math.abs(pose.bar_tilt_deg ?? 0);
+                ctx.save();
+                ctx.setLineDash([5, 4]);
+                ctx.beginPath();
+                ctx.moveTo(lx, ly);
+                ctx.lineTo(rx, ry);
+                ctx.strokeStyle = absTilt >= 3 ? 'rgba(242, 204, 15, 0.92)' : 'rgba(52, 211, 153, 0.9)';
+                ctx.lineWidth = 2.1;
+                ctx.stroke();
+                ctx.restore();
+
+                if (pose.bar_tilt_deg !== null && pose.bar_tilt_deg !== undefined) {
+                  drawMiniBadge(
+                    0.5 * (lx + rx),
+                    0.5 * (ly + ry) - 14,
+                    `Tilt ${absTilt.toFixed(1)}°`,
+                    absTilt >= 3 ? '#f2cc0f' : '#6ee7b7'
+                  );
+                }
+              }
+
+              // Left & Right Forearm angle callouts
+              if (
+                j.left_elbow &&
+                j.left_elbow.visibility >= 0.45 &&
+                pose.left_forearm_deg !== null &&
+                pose.left_forearm_deg !== undefined
+              ) {
+                const [ex, ey] = toPx(j.left_elbow.x, j.left_elbow.y);
+                drawMiniBadge(ex - 18, ey, `L ${Math.round(pose.left_forearm_deg)}°`, '#38bdf8');
+              }
+              if (
+                j.right_elbow &&
+                j.right_elbow.visibility >= 0.45 &&
+                pose.right_forearm_deg !== null &&
+                pose.right_forearm_deg !== undefined
+              ) {
+                const [ex, ey] = toPx(j.right_elbow.x, j.right_elbow.y);
+                drawMiniBadge(ex + 18, ey, `R ${Math.round(pose.right_forearm_deg)}°`, '#38bdf8');
+              }
+
+              // Left & Right Toe flare callouts
+              if (
+                j.left_foot_index &&
+                j.left_foot_index.visibility >= 0.45 &&
+                pose.left_toe_deg !== null &&
+                pose.left_toe_deg !== undefined
+              ) {
+                const [tx, ty] = toPx(j.left_foot_index.x, j.left_foot_index.y);
+                drawMiniBadge(tx, ty + 14, `L ${Math.round(pose.left_toe_deg)}°`, '#e2e8f0');
+              }
+              if (
+                j.right_foot_index &&
+                j.right_foot_index.visibility >= 0.45 &&
+                pose.right_toe_deg !== null &&
+                pose.right_toe_deg !== undefined
+              ) {
+                const [tx, ty] = toPx(j.right_foot_index.x, j.right_foot_index.y);
+                drawMiniBadge(tx, ty + 14, `R ${Math.round(pose.right_toe_deg)}°`, '#e2e8f0');
               }
             }
 
@@ -415,7 +564,7 @@ export const StoryPlayer: React.FC<StoryPlayerProps> = ({
 
     rafId = requestAnimationFrame(renderOverlay);
     return () => cancelAnimationFrame(rafId);
-  }, [analysis, showSkeleton, showBarTrail, showAngles, trimStart, trimEnd]);
+  }, [analysis, showSkeleton, showBarTrail, showAngles, showSymmetry, trimStart, trimEnd]);
 
   const togglePlay = () => {
     const v = videoRef.current;

@@ -1,6 +1,7 @@
 export type LiftType = 'squat' | 'bench' | 'deadlift';
 export type LiftInputType = 'auto' | LiftType;
 export type BarPhase = 'setup' | 'eccentric' | 'bottom' | 'concentric';
+export type CameraViewAngle = 'side' | 'oblique' | 'front_back';
 
 export interface ClipPrepConfig {
   trimStartSec: number;
@@ -19,6 +20,44 @@ export interface JointPoint {
   visibility: number;
 }
 
+export interface WorldJointPoint {
+  x: number;
+  y: number;
+  z: number;
+  visibility: number;
+}
+
+export interface SymmetryReport {
+  camera_view: CameraViewAngle;
+  confidence: 'high' | 'moderate' | 'low_side_view';
+  /** Peak/mean wrist-to-wrist bar tilt during concentric drive (deg) */
+  max_bar_tilt_deg: number | null;
+  avg_bar_tilt_deg: number | null;
+  lower_hand_side: 'left' | 'right' | 'even' | null;
+  /** Shoulder shelf tilt (deg) - e.g. back of squat or bench setup */
+  shoulder_tilt_deg: number | null;
+  /** Peak lateral pelvis shift relative to stance midpoint (% of stance width) */
+  hip_shift_pct: number | null;
+  hip_shift_side: 'left' | 'right' | 'centered' | null;
+  /** Grip width relative to biacromial shoulder span */
+  grip_shoulder_ratio: number | null;
+  grip_width_label: 'Narrow' | 'Medium' | 'Wide' | null;
+  /** Forearm angles from vertical at bottom/mid-rep (deg, + = outward flare, - = inward tuck) */
+  left_forearm_deg: number | null;
+  right_forearm_deg: number | null;
+  forearm_diff_deg: number | null;
+  /** Back-of-squat / bench L vs R elbow flare asymmetry (deg) */
+  elbow_flare_diff_deg: number | null;
+  /** Stance width relative to shoulder span & L/R foot toe-out flare angles (deg) */
+  stance_shoulder_ratio: number | null;
+  stance_width_label: 'Narrow / Conv' | 'Medium' | 'Wide / Sumo' | null;
+  left_toe_deg: number | null;
+  right_toe_deg: number | null;
+  toe_diff_deg: number | null;
+  /** Actionable L/R symmetry & setup findings */
+  findings: Array<{ text: string; tone: 'good' | 'warn' | 'neutral' }>;
+}
+
 export interface FramePose {
   frame_index: number;
   timestamp: number;
@@ -31,6 +70,12 @@ export interface FramePose {
   hip_angle: number | null;
   hip_below_knee: boolean | null;
   torso_lean_deg?: number | null;
+  bar_tilt_deg?: number | null;
+  hip_shift_pct?: number | null;
+  left_forearm_deg?: number | null;
+  right_forearm_deg?: number | null;
+  left_toe_deg?: number | null;
+  right_toe_deg?: number | null;
   phase?: BarPhase;
   bar_source?: 'sleeve' | 'pose';
   joints: Record<string, JointPoint>;
@@ -88,6 +133,7 @@ export interface LiftSummary {
   fastest_velocity_ms?: number | null;
   slowest_velocity_ms?: number | null;
   max_drift_cm?: number | null;
+  symmetry?: SymmetryReport;
 }
 
 export interface AnalysisResult {

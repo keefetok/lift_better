@@ -25,6 +25,7 @@ import { IosSettings } from './components/IosSettings';
 import { ProgramTracker } from './components/ProgramTracker';
 import { RepBreakdown } from './components/RepBreakdown';
 import { StoryPlayer } from './components/StoryPlayer';
+import { SymmetryPanel } from './components/SymmetryPanel';
 import type { AnalysisResult, ClipPrepConfig, LiftInputType, LiftType } from './types';
 import { consumeMagicSyncHash, pullProgramFromGoogleSheet } from './utils/googleSheetsSync';
 
@@ -51,6 +52,7 @@ export const App: React.FC = () => {
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [showBarTrail, setShowBarTrail] = useState(true);
   const [showAngles, setShowAngles] = useState(false);
+  const [showSymmetry, setShowSymmetry] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
 
   // Auto-configure Google Sheet Sync when opened via a Magic Phone Setup Link (#sheet_url=...)
@@ -99,6 +101,7 @@ export const App: React.FC = () => {
         prepConfig
       );
       setAnalysis(res);
+      setShowSymmetry(res.summary.symmetry?.camera_view === 'front_back');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Analysis failed');
     } finally {
@@ -121,6 +124,7 @@ export const App: React.FC = () => {
         setProgressInfo({ pct, stage });
       });
       setAnalysis(res);
+      setShowSymmetry(res.summary.symmetry?.camera_view === 'front_back');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not load sample squat');
     } finally {
@@ -300,6 +304,7 @@ export const App: React.FC = () => {
               showSkeleton={showSkeleton}
               showBarTrail={showBarTrail}
               showAngles={showAngles}
+              showSymmetry={showSymmetry}
               seekRequest={seekRequest}
             />
           </section>
@@ -379,6 +384,13 @@ export const App: React.FC = () => {
                     onClick={() => setShowAngles((v) => !v)}
                   >
                     Angles &amp; Depth
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${showSymmetry ? 'on' : ''}`}
+                    onClick={() => setShowSymmetry((v) => !v)}
+                  >
+                    L/R Symmetry
                   </button>
                 </div>
               </div>
@@ -473,6 +485,13 @@ export const App: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {analysis.summary.symmetry && (
+              <SymmetryPanel
+                symmetry={analysis.summary.symmetry}
+                liftType={analysis.lift_type}
+              />
+            )}
 
             <div className="panel-card">
               <div className="panel-header">

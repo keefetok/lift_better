@@ -5,13 +5,16 @@ import type {
   LiftSummary,
   LiftType,
   RepMetric,
+  WorldJointPoint,
 } from '../types';
+import { analyzeSymmetryAndSetup } from './symmetryBiomechanics';
 
 export interface RawPoseFrame {
   frame_index: number;
   timestamp: number;
   detected: boolean;
   joints: Record<string, JointPoint>;
+  world_joints?: Record<string, WorldJointPoint>;
   sleeve_x?: number | null;
   sleeve_y?: number | null;
 }
@@ -86,6 +89,21 @@ export function classifyLiftType(
     if (!sh || !hip || !wr) continue;
     if (Math.min(sh.visibility, hip.visibility, wr.visibility) < 0.35) continue;
 
+    // Prefer 3D world torso vector so Back-of-Bench (head-end) & Front/Back views classify accurately!
+    const wSh = rf.world_joints?.[`${dominantSide}_shoulder`];
+    const wHip = rf.world_joints?.[`${dominantSide}_hip`];
+    const wWr = rf.world_joints?.[`${dominantSide}_wrist`];
+    if (wSh && wHip && wWr && Math.min(wSh.visibility, wHip.visibility, wWr.visibility) >= 0.35) {
+      const horiz3D = Math.hypot(wHip.x - wSh.x, wHip.z - wSh.z);
+      const vert3D = Math.abs(wHip.y - wSh.y);
+      const torso3D = Math.hypot(horiz3D, vert3D);
+      if (torso3D >= 0.15) {
+        torsoAngles.push((Math.atan2(horiz3D, Math.max(vert3D, 1e-4)) * 180) / Math.PI);
+        wristRelRatios.push((wWr.y - wSh.y) / torso3D);
+        continue;
+      }
+    }
+
     const dx = Math.abs(hip.x - sh.x);
     const dy = Math.abs(hip.y - sh.y);
     const torsoLen = Math.hypot(dx, dy);
@@ -113,7 +131,17 @@ function computeBarAnchor(
   const oppSh = joints[`${opp}_shoulder`];
   const oppWr = joints[`${opp}_wrist`];
 
+  // If filmed from Front/Back (both wrists/shoulders clearly visible & separated), use 50/50 bar center!
+  const isBilateralFrontBack =
+    sh &&
+    oppSh &&
+    Math.min(sh.visibility, oppSh.visibility) >= 0.52 &&
+    Math.abs(sh.x - oppSh.x) >= 0.11;
+
   if (liftType === 'bench' || liftType === 'deadlift') {
+    if (isBilateralFrontBack && wr && oppWr && Math.min(wr.visibility, oppWr.visibility) >= 0.5) {
+      return [0.5 * (wr.x + oppWr.x), 0.5 * (wr.y + oppWr.y)];
+    }
     if (wr && wr.visibility >= 0.3) {
       if (oppWr && oppWr.visibility >= 0.65) {
         return [0.75 * wr.x + 0.25 * oppWr.x, 0.75 * wr.y + 0.25 * oppWr.y];
@@ -124,7 +152,11 @@ function computeBarAnchor(
     return null;
   }
 
-  // Squat: blend dominant wrist + shoulder shelf
+  if (isBilateralFrontBack) {
+    return [0.5 * (sh!.x + oppSh!.x), 0.5 * (sh!.y + oppSh!.y)];
+  }
+
+  // Squat side/oblique: blend dominant wrist + shoulder shelf
   if (wr && sh && wr.visibility >= 0.35 && sh.visibility >= 0.35) {
     return [0.65 * wr.x + 0.35 * sh.x, 0.55 * wr.y + 0.45 * sh.y];
   }
@@ -843,6 +875,13 @@ export function analyzePoseSequenceClient(
     if (reps.length > 1 && maxT > minT) reps[fastestIdx].is_fastest = true;
   }
 
+  const { report: symmetryReport, perFrame: symPerFrame } = analyzeSymmetryAndSetup(
+    rawFrames,
+    reps,
+    liftType,
+    aspect
+  );
+
   const frames: FramePose[] = rawFrames.map((rf, i) => ({
     frame_index: rf.frame_index,
     timestamp: Math.round(rf.timestamp * 10000) / 10000,
@@ -855,6 +894,12 @@ export function analyzePoseSequenceClient(
     hip_angle: hipAngles[i],
     hip_below_knee: hipBelowKneeFlags[i],
     torso_lean_deg: torsoLeans[i],
+    bar_tilt_deg: symPerFrame[i]?.bar_tilt_deg ?? null,
+    hip_shift_pct: symPerFrame[i]?.hip_shift_pct ?? null,
+    left_forearm_deg: symPerFrame[i]?.left_forearm_deg ?? null,
+    right_forearm_deg: symPerFrame[i]?.right_forearm_deg ?? null,
+    left_toe_deg: symPerFrame[i]?.left_toe_deg ?? null,
+    right_toe_deg: symPerFrame[i]?.right_toe_deg ?? null,
     phase: phases[i],
     bar_source: barSources[i],
     joints: rf.joints,
@@ -896,6 +941,7 @@ export function analyzePoseSequenceClient(
       fastest_velocity_ms: vels.length ? Math.round(Math.max(...vels) * 100) / 100 : null,
       slowest_velocity_ms: vels.length ? Math.round(Math.min(...vels) * 100) / 100 : null,
       max_drift_cm: drifts.length ? Math.round(Math.max(...drifts) * 10) / 10 : null,
+      symmetry: symmetryReport,
     };
   } else {
     summary = {
@@ -918,6 +964,7 @@ export function analyzePoseSequenceClient(
       fastest_velocity_ms: null,
       slowest_velocity_ms: null,
       max_drift_cm: null,
+      symmetry: symmetryReport,
     };
   }
 

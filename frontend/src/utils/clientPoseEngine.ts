@@ -6,6 +6,7 @@ import type {
   LiftInputType,
   LiftType,
   VideoMetadata,
+  WorldJointPoint,
 } from '../types';
 import { BarbellSleeveTracker } from './barbellSleeveTracker';
 import {
@@ -265,18 +266,33 @@ export async function analyzeVideoOnDevice(
       const result = landmarker.detectForVideo(canvas, globalVideoClockMs);
 
       const joints: Record<string, JointPoint> = {};
+      const worldJoints: Record<string, WorldJointPoint> = {};
       let detected = false;
 
       if (result.landmarks && result.landmarks.length > 0) {
         detected = true;
         const lms = result.landmarks[0];
+        const wlms =
+          result.worldLandmarks && result.worldLandmarks.length > 0
+            ? result.worldLandmarks[0]
+            : null;
         for (const [idxStr, name] of Object.entries(LANDMARK_MAP)) {
-          const lm = lms[Number(idxStr)];
+          const idxNum = Number(idxStr);
+          const lm = lms[idxNum];
           if (lm) {
             joints[name] = {
               x: Math.round(lm.x * 100000) / 100000,
               y: Math.round(lm.y * 100000) / 100000,
               visibility: Math.round((lm.visibility ?? 1) * 10000) / 10000,
+            };
+          }
+          const wlm = wlms ? wlms[idxNum] : null;
+          if (wlm) {
+            worldJoints[name] = {
+              x: Math.round(wlm.x * 10000) / 10000,
+              y: Math.round(wlm.y * 10000) / 10000,
+              z: Math.round(wlm.z * 10000) / 10000,
+              visibility: Math.round((wlm.visibility ?? lm?.visibility ?? 1) * 10000) / 10000,
             };
           }
         }
@@ -287,6 +303,7 @@ export async function analyzeVideoOnDevice(
         timestamp: Math.round(tSec * 10000) / 10000,
         detected,
         joints,
+        world_joints: Object.keys(worldJoints).length ? worldJoints : undefined,
         sleeve_x: sleevePt ? sleevePt.x : null,
         sleeve_y: sleevePt ? sleevePt.y : null,
       });

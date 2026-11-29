@@ -3629,3 +3629,66 @@ body,
   background: rgba(148, 163, 184, 0.14);
   color: #cbd5e1;
 }
+
+/* =========================================================
+   L/R Symmetry, Grip Width & Toe Flare Panel
+   ========================================================= */
+
+.view-angle-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tile);
+  color: var(--text-muted);
+}
+
+.view-angle-badge.front_back {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}
+
+.view-angle-badge.oblique {
+  background: var(--accent-blue-soft);
+  border-color: rgba(29, 155, 240, 0.4);
+  color: var(--accent-blue-bright);
+}
+
+.sym-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.sym-box {
+  background: var(--bg-tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sym-val {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.sym-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.sym-findings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
